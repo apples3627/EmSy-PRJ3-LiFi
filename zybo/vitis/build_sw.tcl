@@ -108,7 +108,24 @@ app config -name $app build-config release
 app build -name $app
 
 set elf [lindex [glob -nocomplain "$ws/$app/Release/$app.elf" "$ws/$app/Debug/$app.elf"] 0]
-if {$elf eq ""} { die "app ELF not found (check the build log)" }
+if {$elf eq ""} {
+    # app build hides compiler messages: rerun make to show them
+    foreach cfg {Release Debug} {
+        if {[file exists "$ws/$app/$cfg/makefile"]} {
+            set here [pwd]
+            cd "$ws/$app/$cfg"
+            catch {exec make all 2>@1} out
+            cd $here
+            puts "\n---------------- compiler output ($cfg) ----------------"
+            foreach line [split $out "\n"] {
+                if {[regexp -nocase {error|undefined reference|no such file|warning: implicit} $line]} { puts $line }
+            }
+            puts "---------------------------------------------------------"
+            break
+        }
+    }
+    die "app build failed: see the compiler output above"
+}
 
 # ------------------------------------------------------------ find the FSBL
 set fsbl ""
