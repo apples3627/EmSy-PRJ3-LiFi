@@ -102,6 +102,20 @@ foreach f [glob "$zroot/sw/src/*.c" "$zroot/sw/src/*.h" "$common_dir/*.c" "$comm
 }
 file copy -force "$out_dir/lifi_addrmap.h" $app_src
 
+# Some freertos10_xilinx BSP releases build libfreertos.a without stream_buffer.c
+# (stream/message buffers -> undefined xStreamBuffer*). Add the kernel file only then.
+set frlib [lindex [glob -nocomplain "$ws/$plat/export/$plat/sw/$plat/*/bsplib/lib/libfreertos.a"] 0]
+set has_sb 0
+if {$frlib ne ""} {
+    set fh [open $frlib r]; fconfigure $fh -translation binary
+    set has_sb [expr {[string first "xStreamBufferGenericCreate" [read $fh]] >= 0}]
+    close $fh
+}
+if {!$has_sb} {
+    puts "INFO: BSP libfreertos.a has no stream buffer -> adding sw/freertos_extra/stream_buffer.c"
+    file copy -force "$zroot/sw/freertos_extra/stream_buffer.c" $app_src
+}
+
 catch {app config -name $app -add compiler-misc {-std=gnu11}}
 catch {app config -name $app -add define-compiler-symbols {LIFI_ZYBO=1}}
 app config -name $app build-config release
