@@ -7,14 +7,15 @@
 
 ### 1.1 처음 한 번: 보드 파일 설치
 
-`build_hw.tcl`은 Zybo Z7-20 보드 파일로 PS7(DDR, MIO, 클럭)을 설정한다. 없으면 바로 멈추고 이 절을 안내한다.
+`build_hw.tcl`은 Zybo Z7-20 보드 파일로 PS7(DDR, MIO, 클럭)을 설정한다. 없으면 바로 멈춘다. 아래 셋 중 하나만 하면 된다.
 
-| 단계 | 내용 |
+| 방법 | 내용 |
 |---|---|
-| 1 | Digilent `vivado-boards` 저장소를 받는다 (GitHub: Digilent/vivado-boards, Code → Download ZIP) |
-| 2 | 압축을 풀고 `new/board_files/zybo-z7-20` 폴더를 복사한다 |
-| 3 | `C:\Xilinx\Vivado\2022.2\data\boards\board_files\` 아래에 붙여 넣는다 (폴더가 없으면 만든다) |
-| 4 | 결과: `...\board_files\zybo-z7-20\A.0\board.xml` 이 있어야 한다 |
+| A. Board Store (인터넷, 가장 쉬움) | Vivado Tcl Console에 `xhub::refresh_catalog [xhub::get_xstores xilinx_board_store]` → `xhub::install [xhub::get_xitems *zybo-z7-20*]` |
+| B. 저장소 안에 복사 (관리자 권한 불필요) | GitHub Digilent/vivado-boards → Code → Download ZIP → `new/board_files/zybo-z7-20` 폴더를 `zybo/boards/zybo-z7-20` 으로 복사. 스크립트가 자동으로 찾는다 |
+| C. Vivado 설치 폴더에 복사 | 같은 폴더를 `<Vivado 설치>/2022.2/data/boards/board_files/` 아래에 복사 후 Vivado 재시작 |
+
+B·C 결과로 `...\zybo-z7-20\A.0\board.xml` 이 있어야 한다.
 
 ### 1.2 한 번에 빌드
 

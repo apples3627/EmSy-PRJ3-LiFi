@@ -43,9 +43,24 @@ file mkdir $out_dir
 file mkdir "$out_dir/reports"
 
 # ------------------------------------------------------------ project
+# Board files: Vivado install dir, Xilinx Board Store (xhub), or a local copy at
+# zybo/boards/ (put Digilent's zybo-z7-20 folder there - no admin rights needed).
+if {[file isdirectory "$zroot/boards"]} {
+    set rp [get_param board.repoPaths]
+    set_param board.repoPaths [concat [list [file normalize "$zroot/boards"]] $rp]
+    puts "INFO: board repo added: $zroot/boards"
+}
 create_project $proj_name $proj_dir -part $part -force
 set bp [lindex [lsort [get_board_parts -quiet -latest_file_version "*zybo-z7-20*"]] end]
 if {$bp eq ""} {
+    die "Zybo Z7-20 board files are not installed. Either
+    (a) in this Tcl Console (internet needed):
+          xhub::refresh_catalog \[xhub::get_xstores xilinx_board_store\]
+          xhub::install \[xhub::get_xitems *zybo-z7-20*\]
+    (b) copy new/board_files/zybo-z7-20 from github.com/Digilent/vivado-boards to
+          <repo>/zybo/boards/zybo-z7-20   or   <Vivado>/2022.2/data/boards/board_files/
+    then run this script again (docs/BUILD_RUN.md 1.1)."
+} {
     die "Zybo Z7-20 board files are not installed.
     Copy new/board_files/zybo-z7-20 from Digilent's vivado-boards repository to
     <Vivado install>/2022.2/data/boards/board_files/ and run again (docs/BUILD_RUN.md 2.1)."
