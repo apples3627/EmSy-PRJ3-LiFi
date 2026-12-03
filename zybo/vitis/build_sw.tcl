@@ -26,6 +26,15 @@ proc die {msg} {
     error $msg
 }
 
+# shared protocol code: <repo>/common (normal) or zybo/common (zybo folder copied alone)
+set common_dir ""
+foreach d [list "$proot/common" "$zroot/common"] {
+    if {[file exists "$d/lifi_mdec.h"]} { set common_dir $d; break }
+}
+if {$common_dir eq ""} {
+    die "common/ folder not found. Keep the repository layout (common/ next to zybo/),
+    or copy the repository's common folder into $zroot/common"
+}
 foreach f [list $xsa $bit "$out_dir/lifi_addrmap.h"] {
     if {![file exists $f]} { die "$f not found. Run the Vivado script first." }
 }
@@ -88,7 +97,7 @@ foreach f [glob -nocomplain "$app_src/freertos_hello_world.c" "$app_src/hellowor
     file delete -force $f
 }
 # copy sources: app + common protocol + address map
-foreach f [glob "$zroot/sw/src/*.c" "$zroot/sw/src/*.h" "$proot/common/*.c" "$proot/common/*.h"] {
+foreach f [glob "$zroot/sw/src/*.c" "$zroot/sw/src/*.h" "$common_dir/*.c" "$common_dir/*.h"] {
     file copy -force $f $app_src
 }
 file copy -force "$out_dir/lifi_addrmap.h" $app_src
