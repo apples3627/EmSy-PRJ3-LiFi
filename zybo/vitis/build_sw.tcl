@@ -17,9 +17,13 @@ set bit        "$out_dir/lifi_zybo.bit"
 set plat       lifi_plat
 set app        lifi_rx
 
+# build_all.bat/.sh set LIFI_BATCH=1 -> exit when done. When sourced from the
+# Vivado Tcl Console / Vitis XSCT Console, never exit (keeps the GUI open).
+set lifi_batch [info exists ::env(LIFI_BATCH)]
 proc die {msg} {
     puts "\n*** ERROR: $msg\n"
-    exit 1
+    if {$::lifi_batch} { exit 1 }
+    error $msg
 }
 
 foreach f [list $xsa $bit "$out_dir/lifi_addrmap.h"] {
@@ -145,4 +149,4 @@ puts " Vitis done"
 puts "   BOOT.BIN : $sd/BOOT.BIN   (copy to the SD card root, FAT32)"
 puts "   ELF      : $elf"
 puts "================================================================\n"
-exit 0
+if {$lifi_batch} { exit 0 }

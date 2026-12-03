@@ -53,6 +53,19 @@ build_all.bat
 | `bootgen failed` | PATH에 bootgen 없음 | 출력된 bootgen 명령을 Vitis Shell에서 직접 실행 |
 | Vitis 템플릿 이름 오류 | 버전 차이 | 스크립트가 "FreeRTOS Hello World"로 자동 대체, 그래도 실패하면 로그 전달 |
 
+### 1.2.1 GUI 명령창에서 직접 실행 (bat 대신)
+
+경로 구분자는 Tcl 안에서 **`/`** 를 쓴다 (`\` 는 Tcl 이스케이프 문자). 명령창에서 실행하면 끝나도 창이 닫히지 않는다.
+
+| 단계 | 어디서 | 입력 |
+|---|---|---|
+| 1 | Vivado 2022.2 실행 → 아래 **Tcl Console** | `source C:/work/PRJ3/zybo/vivado/build_hw.tcl` |
+| 2 | 시작 메뉴 → **Xilinx Software Command Line Tool 2022.2** (XSCT 창) | `source C:/work/PRJ3/zybo/vitis/build_sw.tcl` |
+
+- 1단계가 끝나면 Vivado에 `zybo/build/vivado_proj` 프로젝트가 열린 채로 남는다 (블록 디자인 확인 가능).
+- 2단계는 Vitis GUI의 XSCT Console에서도 되지만, Vitis가 다른 워크스페이스를 열고 있으면 충돌할 수 있어 독립 XSCT 창을 권장한다.
+- 병렬 작업 수를 바꾸려면 1단계 전에 `set argc 1; set argv 8` 을 입력한다.
+
 ### 1.3 개발 중 빠른 실행 (SD 없이 JTAG)
 
 JP5를 **JTAG**에 두고 USB(PROG/UART)만 연결한 뒤:

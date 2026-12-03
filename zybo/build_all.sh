@@ -5,6 +5,7 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
+export LIFI_BATCH=1
 vivado -mode batch -nojournal -log build/vivado.log -source vivado/build_hw.tcl -tclargs "${1:-4}"
 xsct vitis/build_sw.tcl
 echo "done: $(pwd)/build/sd/BOOT.BIN"

@@ -16,11 +16,15 @@ set proj_dir   "$out_dir/vivado_proj"
 set proj_name  lifi_zybo
 set part       xc7z020clg400-1
 set jobs       4
-if {$argc > 0} { set jobs [lindex $argv 0] }
+if {[info exists argc] && $argc > 0 && [string is integer -strict [lindex $argv 0]]} { set jobs [lindex $argv 0] }
 
+# build_all.bat/.sh set LIFI_BATCH=1 -> exit when done. When sourced from the
+# Vivado Tcl Console / Vitis XSCT Console, never exit (keeps the GUI open).
+set lifi_batch [info exists ::env(LIFI_BATCH)]
 proc die {msg} {
     puts "\n*** ERROR: $msg\n"
-    exit 1
+    if {$::lifi_batch} { exit 1 }
+    error $msg
 }
 
 # Vivado often fails on paths with spaces or non-ASCII characters
@@ -200,4 +204,4 @@ puts "   XSA : $out_dir/lifi_zybo.xsa"
 puts "   BIT : $out_dir/lifi_zybo.bit"
 puts "   UTIL: $out_dir/reports/utilization.txt"
 puts "================================================================\n"
-exit 0
+if {$lifi_batch} { exit 0 }

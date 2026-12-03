@@ -9,6 +9,7 @@ rem  Different install path:  set XILINX_ROOT=D:\Xilinx
 rem  Parallel jobs:           build_all.bat 8
 rem ============================================================
 setlocal
+set LIFI_BATCH=1
 if "%XILINX_ROOT%"=="" set XILINX_ROOT=C:\Xilinx
 set VIVADO=%XILINX_ROOT%\Vivado\2022.2\bin\vivado.bat
 set XSCT=%XILINX_ROOT%\Vitis\2022.2\bin\xsct.bat
