@@ -1,0 +1,6 @@
+*.bat  text eol=crlf
+*.tcl  text eol=lf
+*.xdc  text eol=lf
+*.v    text eol=lf
+*.sh   text eol=lf
+*.pdf  binary

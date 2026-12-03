@@ -1,0 +1,148 @@
+# build_sw.tcl - Vitis 2022.2 (XSCT) batch
+#   platform (FSBL + FreeRTOS BSP) -> app -> BOOT.BIN (SD boot)
+#
+#   (Windows)  called by zybo\build_all.bat
+#   (direct)   xsct zybo/vitis/build_sw.tcl
+#
+# Inputs : zybo/build/lifi_zybo.xsa, lifi_zybo.bit, lifi_addrmap.h (from build_hw.tcl)
+# Output : zybo/build/sd/BOOT.BIN  -> copy to the SD card root (FAT32)
+
+set script_dir [file dirname [file normalize [info script]]]
+set zroot      [file normalize "$script_dir/.."]
+set proot      [file normalize "$zroot/.."]
+set out_dir    "$zroot/build"
+set ws         "$out_dir/vitis_ws"
+set xsa        "$out_dir/lifi_zybo.xsa"
+set bit        "$out_dir/lifi_zybo.bit"
+set plat       lifi_plat
+set app        lifi_rx
+
+proc die {msg} {
+    puts "\n*** ERROR: $msg\n"
+    exit 1
+}
+
+foreach f [list $xsa $bit "$out_dir/lifi_addrmap.h"] {
+    if {![file exists $f]} { die "$f not found. Run the Vivado script first." }
+}
+
+file delete -force $ws
+file mkdir $ws
+setws $ws
+
+# ------------------------------------------------------------ platform (FSBL included)
+platform create -name $plat -hw $xsa -proc ps7_cortexa9_0 -os freertos10_xilinx -out $ws
+platform active $plat
+set dom [domain active]
+puts "INFO: FreeRTOS domain = $dom"
+
+# FreeRTOS kernel options (names differ slightly between releases: failures are ignored)
+set bsp_cfg {
+    stdin                    ps7_uart_1
+    stdout                   ps7_uart_1
+    tick_rate                1000
+    max_priorities           8
+    minimal_stack_size       256
+    total_heap_size          1048576
+    use_preemption           true
+    use_mutexes              true
+    use_recursive_mutexes    true
+    use_counting_semaphores  true
+    use_queue_sets           true
+    use_timers               true
+    timer_task_priority      6
+    timer_command_queue_length 32
+    timer_task_stack_depth   1024
+    use_task_notifications   true
+    check_for_stack_overflow 2
+    use_idle_hook            true
+    use_malloc_failed_hook   true
+    use_trace_facility       true
+}
+foreach {k v} $bsp_cfg {
+    if {[catch {bsp config $k $v} err]} {
+        puts "WARNING: bsp config $k $v failed (ignored): $err"
+    }
+}
+platform generate
+
+# ------------------------------------------------------------ application
+set made 0
+foreach tmpl {{Empty Application(C)} {FreeRTOS Hello World}} {
+    if {![catch {app create -name $app -platform $plat -domain $dom -template $tmpl -lang c} err]} {
+        puts "INFO: template = $tmpl"
+        set made 1
+        break
+    }
+    puts "WARNING: template '$tmpl' failed: $err"
+}
+if {!$made} { die "app create failed" }
+
+set app_src "$ws/$app/src"
+# remove the template's example source
+foreach f [glob -nocomplain "$app_src/freertos_hello_world.c" "$app_src/helloworld.c"] {
+    file delete -force $f
+}
+# copy sources: app + common protocol + address map
+foreach f [glob "$zroot/sw/src/*.c" "$zroot/sw/src/*.h" "$proot/common/*.c" "$proot/common/*.h"] {
+    file copy -force $f $app_src
+}
+file copy -force "$out_dir/lifi_addrmap.h" $app_src
+
+catch {app config -name $app -add compiler-misc {-std=gnu11}}
+catch {app config -name $app -add define-compiler-symbols {LIFI_ZYBO=1}}
+app config -name $app build-config release
+app build -name $app
+
+set elf [lindex [glob -nocomplain "$ws/$app/Release/$app.elf" "$ws/$app/Debug/$app.elf"] 0]
+if {$elf eq ""} { die "app ELF not found (check the build log)" }
+
+# ------------------------------------------------------------ find the FSBL
+set fsbl ""
+foreach pat [list \
+        "$ws/$plat/export/$plat/sw/$plat/boot/fsbl.elf" \
+        "$ws/$plat/zynq_fsbl/fsbl.elf" \
+        "$ws/$plat/zynq_fsbl/Release/zynq_fsbl.elf"] {
+    if {[file exists $pat]} { set fsbl $pat; break }
+}
+if {$fsbl eq ""} {
+    set cand [glob -nocomplain -directory "$ws/$plat" -types f -tails */*fsbl*.elf */*/*fsbl*.elf */*/*/*/*/fsbl.elf]
+    if {[llength $cand]} { set fsbl "$ws/$plat/[lindex $cand 0]" }
+}
+if {$fsbl eq ""} { die "fsbl.elf not found" }
+puts "INFO: FSBL = $fsbl"
+
+# ------------------------------------------------------------ BOOT.BIN
+set sd "$out_dir/sd"
+file mkdir $sd
+set bif "$out_dir/boot.bif"
+set fh [open $bif w]
+puts $fh "the_ROM_image:"
+puts $fh "\{"
+puts $fh "  \[bootloader\] $fsbl"
+puts $fh "  $bit"
+puts $fh "  $elf"
+puts $fh "\}"
+close $fh
+
+set bootgen_ok 0
+foreach cmd [list bootgen bootgen.bat] {
+    if {![catch {exec $cmd -arch zynq -image $bif -o "$sd/BOOT.BIN" -w on} msg]} {
+        set bootgen_ok 1
+        break
+    }
+    puts "WARNING: $cmd failed: $msg"
+}
+if {!$bootgen_ok && [info exists ::env(XILINX_VITIS)]} {
+    set bg [file join $::env(XILINX_VITIS) bin bootgen]
+    if {![catch {exec $bg -arch zynq -image $bif -o "$sd/BOOT.BIN" -w on} msg]} { set bootgen_ok 1 }
+}
+if {!$bootgen_ok} { die "bootgen failed. Run it by hand in a Vitis shell: bootgen -arch zynq -image $bif -o $sd/BOOT.BIN -w on" }
+file copy -force $elf "$sd/lifi_rx.elf"
+
+puts "\n================================================================"
+puts " Vitis done"
+puts "   BOOT.BIN : $sd/BOOT.BIN   (copy to the SD card root, FAT32)"
+puts "   ELF      : $elf"
+puts "================================================================\n"
+exit 0
