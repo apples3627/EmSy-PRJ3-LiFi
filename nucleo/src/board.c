@@ -93,7 +93,9 @@ void board_init(void)
     gpio_cfg(GPIOA, 2, GP_AF_PP);
     gpio_cfg(GPIOA, 3, GP_IN_FLOAT);
     USART2->BRR = (APB1_HZ + 57600u) / 115200u;
-    USART2->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
+    USART2->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE; /* RX: 콘솔 명령 */
+    NVIC_SetPriority(USART2_IRQn, 6);
+    NVIC_EnableIRQ(USART2_IRQn);
 
     /* 송신 핀: 푸시풀 3.3 V 출력 (레이저 모듈 S 직결 또는 2N7000 게이트, 풀업 저항 불필요), 시작은 꺼짐 */
     GPIOA->BSRR = tx_chip_off();

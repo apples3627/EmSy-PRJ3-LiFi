@@ -112,6 +112,26 @@ static volatile uint32_t idle_cnt;
 static volatile uint8_t fill_pending, fill_half;
 static volatile uint32_t isr_stamp;
 
+/* 레이저 시험 모드: 데이터 대신 일정한 빛/깜빡임을 낸다 (눈·뷰어 수광 그래프로 확인)
+ * TEST_DATA = 평소 송신, TEST_ON/OFF = 계속 켬/끔, TEST_BLINK = test_hz 로 50 % 깜빡임 */
+enum { TEST_DATA = 0, TEST_ON, TEST_OFF, TEST_BLINK };
+static volatile uint8_t test_mode = TEST_DATA;
+static volatile uint16_t test_hz = 1;
+static StreamBufferHandle_t sbCon; /* USART2(VCP) RX ISR → Ui (콘솔 명령) */
+
+static void logln(const char *fmt, ...);
+static void set_test(uint8_t mode, uint16_t hz)
+{
+    if (hz < 1u) hz = 1u;
+    if (hz > 2000u) hz = 2000u;
+    test_hz = hz;
+    test_mode = mode;
+    if (mode == TEST_DATA) logln("laser: data (normal transmit)");
+    else if (mode == TEST_ON) logln("laser: test ON (steady)");
+    else if (mode == TEST_OFF) logln("laser: test OFF (steady)");
+    else logln("laser: test blink %u Hz (max %u Hz at this rate)", hz, lifi_rate_bps(cur_rate));
+}
+
 static void logln(const char *fmt, ...)
 {
     char b[120];
@@ -158,6 +178,17 @@ void USART1_IRQHandler(void)
     if (sr & (USART_SR_RXNE | USART_SR_ORE)) {
         uint8_t b = (uint8_t)USART1->DR; /* DR 읽기가 RXNE/ORE를 지운다 */
         xStreamBufferSendFromISR(sbLink, &b, 1, &woken);
+    }
+    portYIELD_FROM_ISR(woken);
+}
+
+void USART2_IRQHandler(void)
+{
+    BaseType_t woken = pdFALSE;
+    uint32_t sr = USART2->SR;
+    if (sr & (USART_SR_RXNE | USART_SR_ORE)) {
+        uint8_t b = (uint8_t)USART2->DR;
+        if (sbCon) xStreamBufferSendFromISR(sbCon, &b, 1, &woken); /* 생성 전 바이트는 버림 */
     }
     portYIELD_FROM_ISR(woken);
 }
@@ -219,6 +250,22 @@ static void task_txfeed(void *arg)
 
         uint32_t *dst = &tx_dma_buf[fill_half ? (TX_DMA_WORDS / 2u) : 0u];
         uint32_t nbytes = 0;
+        if (test_mode != TEST_DATA) {
+            /* 시험 모드: 칩 64개를 일정 빛 또는 사각파로 채운다 (프레임 송신은 잠시 멈춤) */
+            static uint32_t cnt;
+            static uint8_t lvl;
+            uint32_t chip_hz = 2u * lifi_rate_bps(cur_rate);
+            uint32_t half = chip_hz / (2u * test_hz);
+            if (half < 1u) half = 1u;
+            for (unsigned i = 0; i < 64; i++) {
+                uint8_t on = (test_mode == TEST_ON) ? 1u : (test_mode == TEST_OFF) ? 0u : lvl;
+                *dst++ = on ? tx_chip_on() : tx_chip_off();
+                if (++cnt >= half) {
+                    cnt = 0;
+                    lvl ^= 1u;
+                }
+            }
+        } else
         for (unsigned i = 0; i < 4; i++) { /* 4바이트 = 32비트 = 64칩 */
             uint8_t b = next_byte();
             for (int k = 7; k >= 0; k--) {
@@ -278,6 +325,9 @@ static void task_linkrx(void *arg)
             case LINK_SET_ARQ:
                 cfg_arq = a ? 1 : 0;
                 logln("cfg: ARQ %s (next image)", cfg_arq ? "on" : "off");
+                break;
+            case LINK_SET_TEST:
+                set_test(a == 0 ? TEST_DATA : a == 255 ? TEST_ON : a == 254 ? TEST_OFF : TEST_BLINK, a);
                 break;
             case LINK_SET_RATE:
                 cfg_rate_override = (a < LIFI_RATE_COUNT) ? a : 0xFF;
@@ -616,6 +666,33 @@ static void task_ui(void *arg)
     unsigned blink = 0;
     for (;;) {
         vTaskDelayUntil(&last, pdMS_TO_TICKS(50));
+        /* VCP 콘솔 명령: laser data | laser on | laser off | laser HZ (1~2000) */
+        {
+            static char line[24];
+            static unsigned len;
+            uint8_t c;
+            while (xStreamBufferReceive(sbCon, &c, 1, 0) == 1) {
+                if (c != '\r' && c != '\n') {
+                    if (len < sizeof line - 1u) line[len++] = (char)c;
+                    continue;
+                }
+                line[len] = 0;
+                if (len >= 5 && memcmp(line, "laser", 5) == 0) {
+                    const char *a = line + 5;
+                    while (*a == ' ') a++;
+                    if (memcmp(a, "on", 2) == 0) set_test(TEST_ON, 1);
+                    else if (memcmp(a, "off", 3) == 0) set_test(TEST_OFF, 1);
+                    else if (*a >= '1' && *a <= '9') {
+                        unsigned hz = 0;
+                        while (*a >= '0' && *a <= '9') hz = hz * 10u + (unsigned)(*a++ - '0');
+                        set_test(TEST_BLINK, (uint16_t)(hz > 2000u ? 2000u : hz));
+                    } else set_test(TEST_DATA, 1);
+                } else if (len) {
+                    logln("commands: laser data | laser on | laser off | laser HZ (1..2000)");
+                }
+                len = 0;
+            }
+        }
         /* 가변저항 0..4095 → 속도 코드 0..5 (히스테리시스 ±40) */
         uint16_t a = adc_pot_avg();
         uint32_t step = 4096u / LIFI_RATE_COUNT;
@@ -749,6 +826,7 @@ int main(void)
     qTx = xQueueCreate(LIFI_WINDOW_MAX, sizeof(uint8_t));
     qArq = xQueueCreate(24, sizeof(arq_evt_t));
     sbLink = xStreamBufferCreate(64, 1);
+    sbCon = xStreamBufferCreate(32, 1);
     evArq = xEventGroupCreate();
     evLink = xEventGroupCreate();
     for (unsigned i = 0; i < LIFI_WINDOW_MAX; i++) {

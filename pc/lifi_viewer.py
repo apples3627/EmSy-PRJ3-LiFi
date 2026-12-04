@@ -190,6 +190,16 @@ class Viewer:
         ttk.Combobox(monrow, textvariable=self.mon_scale, values=["자동", "0~4095"], state="readonly",
                      width=7).pack(side="right", padx=2)
         ttk.Label(monrow, text="세로축").pack(side="right")
+        laserrow = ttk.Frame(right)
+        laserrow.pack(fill="x", pady=(2, 0))
+        ttk.Label(laserrow, text="레이저 시험 (Nucleo)").pack(side="left")
+        for label, c in [("켜기", "laser on"), ("끄기", "laser off"), ("1 Hz", "laser 1"), ("5 Hz", "laser 5"),
+                         ("50 Hz", "laser 50"), ("200 Hz", "laser 200"), ("데이터 송신", "laser data")]:
+            ttk.Button(laserrow, text=label, command=lambda c=c: self.send(c)).pack(side="left", padx=1)
+        self.laser_hz = ttk.Spinbox(laserrow, from_=1, to=253, width=5)
+        self.laser_hz.set(10)
+        self.laser_hz.pack(side="left", padx=(8, 1))
+        ttk.Button(laserrow, text="Hz 깜빡임", command=lambda: self.send(f"laser {self.laser_hz.get()}")).pack(side="left")
         self.mon_canvas = tk.Canvas(right, height=150, bg="white")
         self.mon_canvas.pack(fill="x", pady=(2, 6))
         self.mon_hist = []

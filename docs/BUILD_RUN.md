@@ -193,7 +193,7 @@ python pc/lifi_viewer.py --replay pc/logs/session_YYYYmmdd_HHMMSS.log   # 기록
 | 왼쪽 위 | 받은 64×64 그림 (한 줄씩 채워짐), 그림 완성 시간 |
 | 왼쪽 가운데 | **기준 그림**(보낸 그림: Nucleo 내장 / selftest / Uno 그림, 자동 선택) + **비교 그림**(빨강 = 틀린 픽셀, 회색 = 못 받은 줄), 프레임 0~15 상태 띠, 틀린 비트 수 |
 | 왼쪽 아래 | 현재 통계 (rate, ok, crc, abort, thr, amp ...) |
-| 오른쪽 맨 위 | **수광 값 실시간** (`M` 줄, 0.1초마다): 평균(파랑), 최소~최대 띠(보라 = 깜빡임), thr(주황). 세로축 자동이면 작은 변화도 크게 보임. `0점 잡기`: BPW34를 가리고 누르면 이후 변화량(+) 표시. 레이저를 비추면 평균이 오르고, 깜빡이면 보라 띠가 두꺼워짐 |
+| 오른쪽 맨 위 | **레이저 시험 버튼** (켜기, 끄기, 1/5/50/200 Hz, 원하는 Hz, 데이터 송신) 아래 **수광 값 실시간** (`M` 줄, 0.1초마다): 평균(파랑), 최소~최대 띠(보라 = 깜빡임), thr(주황). 세로축 자동이면 작은 변화도 크게 보임. `0점 잡기`: BPW34를 가리고 누르면 이후 변화량(+) 표시. 레이저를 비추면 평균이 오르고, 깜빡이면 보라 띠가 두꺼워짐 |
 | 오른쪽 위 | 최근 2분 그래프: 처리량 B/s, FER ppm, Zybo CPU % |
 | 오른쪽 아래 | 로그 (`L` 줄, Nucleo `N` 줄), 명령 입력창 + 버튼 (help, stat, selftest, cap, clear) |
 | 저장 | `pc/logs/session_*.log`(모든 줄), `stats_*.csv`(1초 통계), `capture_*.txt`(`cap` 결과) |
@@ -212,6 +212,7 @@ python pc/lifi_viewer.py --replay pc/logs/session_YYYYmmdd_HHMMSS.log   # 기록
 | `minamp N` | 최소 진폭 (이보다 작으면 lock 해제) | 8 |
 | `invert 0|1` | 빛 극성 반전 | 0 |
 | `selftest [noise] [isi]` | PL 루프백 자가 시험 | |
+| `laser on` / `laser off` / `laser HZ` / `laser data` | Nucleo 레이저 시험: 계속 켬 / 끔 / HZ(1~253)로 깜빡임 / 평소 데이터 송신으로 복귀. 시험 중에는 프레임이 멈춰 link lost가 뜨는 게 정상 | data |
 | `mon 0|1` | 수광 값 `M` 줄 (0.1초마다) 끄기/켜기 | 1 |
 | `cap` | 1024 샘플 캡처 덤프 (SFD 트리거, 3초 안에 없으면 수동) | |
 | `wt i v` / `bias v` | 퍼셉트론 가중치 (i = 0~31, v = −128~127) / 바이어스 | 정합 필터 |

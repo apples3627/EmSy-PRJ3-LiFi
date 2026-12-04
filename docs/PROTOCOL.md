@@ -38,6 +38,7 @@
 | 0x20 | SET_W | Z → N | 윈도우 1~8 |
 | 0x21 | SET_ARQ | Z → N | 0/1 |
 | 0x22 | SET_RATE | Z → N | 0~5, 0xFF = 가변저항 |
+| 0x23 | SET_TEST | Z → N | 레이저 시험: 0 데이터, 255 계속 켬, 254 계속 끔, 1~253 깜빡임 Hz (Nucleo 콘솔 `laser ...`로도 가능, 최대 2000 Hz) |
 | 0x30 | IMG_DONE | N → Z | tag |
 
 ### 2.1 링크 수립과 ARQ

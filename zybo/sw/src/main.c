@@ -718,6 +718,7 @@ static void help(void)
 {
     con_printf("L commands: dec pl|ps|nn  w N  arq 0|1  delay MS  rate N|pot  thr auto|V\r\n");
     con_printf("L           k N  minamp N  invert 0|1  selftest [noise] [isi]  cap  wt i v  bias v  stat  clear  mon 0|1\r\n");
+    con_printf("L           laser data|on|off|HZ  (Nucleo laser test: steady or blink 1..253 Hz)\r\n");
 }
 
 static void do_command(char *line)
@@ -775,6 +776,13 @@ static void do_command(char *line)
         sw_decoder_config();
     } else if (!strcmp(cmd, "selftest")) {
         selftest(n >= 2 ? (unsigned)v1 : 6u, n >= 3 ? (unsigned)v2 : 2u);
+    } else if (!strcmp(cmd, "laser") && n >= 2) {
+        /* Nucleo 레이저 시험: laser data | on | off | HZ (1~253) */
+        m.type = LINK_SET_TEST;
+        m.arg = !strcmp(a1, "on") ? 255 : !strcmp(a1, "off") ? 254 : !strcmp(a1, "data") ? 0
+              : (uint8_t)(v1 < 1 ? 1 : v1 > 253 ? 253 : v1);
+        xQueueSend(qAck, &m, 0);
+        log_msg("laser test %s -> Nucleo", a1);
     } else if (!strcmp(cmd, "mon") && n >= 2) {
         g_mon = (uint8_t)(v1 != 0);
         log_msg("monitor %s", g_mon ? "on" : "off");
