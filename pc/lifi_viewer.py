@@ -59,6 +59,20 @@ def parse_row(line):
         return None
 
 
+def port_hint():
+    """연결된 포트 목록. Zybo(Digilent FTDI)는 두 포트 중 두 번째(맥: ...1, 윈도우: 번호 큰 COM)가 UART."""
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return ""
+    ports = sorted(list_ports.comports(), key=lambda p: p.device)
+    lines = ["연결된 포트:"] + [f"  {p.device:40s} {p.description}" for p in ports]
+    dig = [p.device for p in ports if "Digilent" in (p.description or "") or p.vid == 0x0403]
+    if len(dig) >= 2:
+        lines.append(f"Zybo UART 추천: --zybo {dig[-1]}")
+    return "\n".join(lines)
+
+
 class Reader(threading.Thread):
     """시리얼(또는 기록 파일) 한 줄씩 → 큐. src는 'Z'(Zybo) 또는 'N'(Nucleo)."""
 
@@ -69,7 +83,10 @@ class Reader(threading.Thread):
         if port:
             if serial is None:
                 raise SystemExit("pyserial 이 필요하다: pip install pyserial")
-            self.ser = serial.Serial(port, baud, timeout=0.2)
+            try:
+                self.ser = serial.Serial(port, baud, timeout=0.2)
+            except serial.SerialException as e:
+                raise SystemExit(f"포트를 열 수 없다: {e}\n" + port_hint())
 
     def write(self, text):
         if self.ser:
