@@ -176,6 +176,8 @@ def main():
 
     # ---------------- 인식 가능 거리: 레이저 성분이 잡음 흔들림의 3배를 넘는 최대 거리
     thr = noise + 3 * noise_sd
+    cal["detect"] = thr  # 뷰어: 이보다 작으면 '신호 없음'
+    cal["noise"] = noise
     if c >= thr:
         reach = float("inf")
     else:

@@ -460,9 +460,15 @@ class Viewer:
         rec = f"기록 중 {lab} cm" if lab else ""
         if self.depth_cal:
             sw = sorted(h.get("max", h["lvl"]) - h.get("min", h["lvl"]) for h in self.mon_hist[-10:])
-            d, out = depth_calib.estimate(sw[len(sw) // 2], self.depth_cal)  # 1초 중앙값
-            rng = f"{self.depth_cal['d_min']:g}~{self.depth_cal['d_max']:g}"
-            self.depth_out.config(text=f"추정 거리 {d:5.1f} cm" + (f" (보정 범위 {rng} 밖)" if out else "") + f"  {rec}")
+            med = sw[len(sw) // 2]  # 1초 중앙값
+            det = self.depth_cal.get("detect")
+            if det is not None and med < det:
+                self.depth_out.config(text=f"신호 없음 (깜빡임 폭 {med} < {det:.0f})  {rec}")
+            else:
+                d, out = depth_calib.estimate(med, self.depth_cal)
+                rng = f"{self.depth_cal['d_min']:g}~{self.depth_cal['d_max']:g}"
+                self.depth_out.config(text=f"추정 거리 {d:5.1f} cm  (폭 {med})" + (f" 보정 범위 {rng} 밖" if out else "")
+                                      + f"  {rec}")
         else:
             self.depth_out.config(text=rec or "보정 없음 (depth_calib.py)")
         self.draw_monitor()
