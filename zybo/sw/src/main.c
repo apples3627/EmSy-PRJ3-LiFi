@@ -774,9 +774,27 @@ static void task_cmd(void *arg)
     char line[64];
     unsigned len = 0;
     uint32_t prev_in = 0;
+    int warned = 0;
+    TickType_t wait = pdMS_TO_TICKS(50);
     for (;;) {
         uint8_t c;
-        if (xStreamBufferReceive(sbCmd, &c, 1, pdMS_TO_TICKS(50)) == 1) {
+        int got = (xStreamBufferReceive(sbCmd, &c, 1, wait) == 1);
+        wait = pdMS_TO_TICKS(50);
+        if (!got) {
+            /* 안전장치: UART1 수신 인터럽트가 안 들어오면 FIFO에 바이트가 남는다 -> 직접 읽는다 */
+            taskENTER_CRITICAL();
+            if (!(Xil_In32(UART1_BASE + 0x2C) & 0x02)) { /* RXEMPTY=0 */
+                c = (uint8_t)Xil_In32(UART1_BASE + 0x30);
+                got = 1;
+            }
+            taskEXIT_CRITICAL();
+            if (got) wait = 0; /* 폴링 중에는 기다리지 않고 FIFO를 비운다 */
+            if (got && !warned) {
+                warned = 1;
+                log_msg("WARN: UART1 RX interrupt not firing, console input polled");
+            }
+        }
+        if (got) {
             if (c == '\r' || c == '\n') {
                 line[len] = 0;
                 if (len) do_command(line);
@@ -784,6 +802,7 @@ static void task_cmd(void *arg)
             } else if (len < sizeof line - 1) {
                 line[len++] = (char)c;
             }
+            continue; /* 남은 바이트를 바로 이어서 처리 */
         }
         /* 스위치/버튼: SW0 = PS 복호기, SW1 = 퍼셉트론, BTN0 = 통계 초기화, BTN1 = 자가 시험 */
         uint32_t in = Xil_In32(LIFI_GPIO_BASE + GPIO2_DATA) & 0xFFu;

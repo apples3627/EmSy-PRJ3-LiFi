@@ -60,10 +60,6 @@ if {$bp eq ""} {
     (b) copy new/board_files/zybo-z7-20 from github.com/Digilent/vivado-boards to
           <repo>/zybo/boards/zybo-z7-20   or   <Vivado>/2022.2/data/boards/board_files/
     then run this script again (docs/BUILD_RUN.md 1.1)."
-} {
-    die "Zybo Z7-20 board files are not installed.
-    Copy new/board_files/zybo-z7-20 from Digilent's vivado-boards repository to
-    <Vivado install>/2022.2/data/boards/board_files/ and run again (docs/BUILD_RUN.md 2.1)."
 }
 set_property board_part $bp [current_project]
 puts "INFO: board_part = $bp"

@@ -30,7 +30,7 @@ module xadc_sampler (
     wire [ 4:0] channel;
 
     XADC #(
-        .INIT_40(16'h021E),  // no averaging, extended acquisition, continuous, channel 0x1E = VAUX14
+        .INIT_40(16'h011E),  // ACQ=1 (extended settling), continuous (EC=0: 0x021E was event mode = no conversions), ch 0x1E = VAUX14
         .INIT_41(16'h3FFF),  // single channel mode, alarms/OT off, calibration on
         .INIT_42(16'h0400),  // ADCCLK = DCLK / 4
         .INIT_48(16'h0000),
