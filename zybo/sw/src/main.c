@@ -847,7 +847,7 @@ static void task_init(void *arg)
     install_irq(XPS_UART1_INT_ID, uart1_isr, 0x1);
     install_irq(XPAR_XTTCPS_0_INTR, ttc_isr, 0x3);
 
-    rx_wr(RX_THR_CFG, (20u << 16) | (5u << 12) | 2048u);
+    rx_wr(RX_THR_CFG, (8u << 16) | (5u << 12) | 2048u); /* minamp 8: 약한 신호에서도 잠금 유지 (어두울 때 잡음 amp는 0~3) */
     rx_wr(RX_GEN_LEVEL, (2600u << 16) | 1400u);
     set_rate(LIFI_RATE_DEFAULT);
     rx_wr(RX_CTRL, RX_CTRL_CNT_CLEAR);

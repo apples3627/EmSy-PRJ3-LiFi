@@ -173,7 +173,7 @@ make LOCK_BINSEM=1   # build_binsem/lifi_nucleo.bin (M1 우선순위 역전 실�
 | 링크는 올라왔는데 `ok`가 안 늘고 Nucleo `tmo`·`retx` 증가 | Zybo `amp`, `lock` | 빛 경로 문제 → 위 첫 줄 |
 | Nucleo `spi=0/16` 처럼 오류 증가 | SPI 배선 | D12 ↔ PB14, D13 ↔ PB13 확인. 오류면 내장 그림으로 대신 보낸다 |
 | Nucleo `i2c_err` 증가 | 풀업 | 4.7 kΩ → 5 V 두 개, A4/A5 순서 |
-| 속도가 제멋대로 바뀜 | 가변저항 미연결 (PA4 부유) | 가변저항 연결, 또는 뷰어에서 `rate 2` 로 고정 |
+| 속도가 제멋대로 바뀜 | 이전 펌웨어 + 가변저항 미연결 (PA4 부유) | 지금 펌웨어는 기본 2 kbps 고정. 가변저항은 `rate pot` 을 보냈을 때만 사용 |
 | 그림이 줄 단위로 비어 있음 | ARQ 꺼짐 | `arq 1` |
 | 뷰어에 아무것도 안 나옴 | 포트·속도 | Zybo USB-UART 포트(보통 두 개 중 번호가 큰 쪽), 921600 bps |
 
@@ -205,10 +205,10 @@ python pc/lifi_viewer.py --replay pc/logs/session_YYYYmmdd_HHMMSS.log   # 기록
 | `w N` | 슬라이딩 윈도우 크기 1~8 (Nucleo로 SET_W 전달) | 4 |
 | `arq 0` / `arq 1` | 재전송 끄기/켜기 | 1 |
 | `delay MS` | ACK 지연 주입 0~2000 ms (M2) | 0 |
-| `rate N` / `rate pot` | 속도 코드 0~5 = 500/1000/2000/4000/5000/8000 bps 고정 / 가변저항 | pot |
+| `rate N` / `rate pot` | 속도 코드 0~5 = 500/1000/2000/4000/5000/8000 bps 고정 / 가변저항 | 2 (2000 bps 고정) |
 | `thr auto` / `thr V` | 적응 임계값 / 고정 임계값 V (0~4095) (M5) | auto |
 | `k N` | 임계값 EMA 시정수 2^-N | 5 |
-| `minamp N` | 최소 진폭 (이보다 작으면 lock 해제) | 20 |
+| `minamp N` | 최소 진폭 (이보다 작으면 lock 해제) | 8 |
 | `invert 0|1` | 빛 극성 반전 | 0 |
 | `selftest [noise] [isi]` | PL 루프백 자가 시험 | |
 | `cap` | 1024 샘플 캡처 덤프 (SFD 트리거, 3초 안에 없으면 수동) | |

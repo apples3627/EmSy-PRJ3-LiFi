@@ -86,7 +86,9 @@ typedef struct {
 static tx_slot_t slots[LIFI_WINDOW_MAX];
 
 /* 설정 (Zybo PC 명령으로 바뀜, 그림 경계에서 적용) */
-static volatile uint8_t cfg_w = LIFI_WINDOW_DEFAULT, cfg_arq = 1, cfg_rate_override = 0xFF;
+static volatile uint8_t cfg_w = LIFI_WINDOW_DEFAULT, cfg_arq = 1;
+/* 기본은 2 kbps 고정. 가변저항(PA4)은 Zybo `rate pot` 명령을 받았을 때만 쓴다 (미연결 PA4는 떠서 속도가 바뀜) */
+static volatile uint8_t cfg_rate_override = LIFI_RATE_DEFAULT;
 static volatile uint8_t ui_rate = LIFI_RATE_DEFAULT;
 static volatile uint8_t cur_rate = LIFI_RATE_DEFAULT;
 static volatile uint8_t arq_on = 1;
