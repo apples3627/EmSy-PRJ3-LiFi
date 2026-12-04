@@ -196,7 +196,8 @@ python pc/lifi_viewer.py --replay pc/logs/session_YYYYmmdd_HHMMSS.log   # 기록
 | 오른쪽 맨 위 | **레이저 시험 버튼** (켜기, 끄기, 1/5/50/200 Hz, 원하는 Hz, 데이터 송신) 아래 **수광 값 실시간** (`M` 줄, 0.1초마다): 평균(파랑), 최소~최대 띠(보라 = 깜빡임), thr(주황). 세로축 자동이면 작은 변화도 크게 보임. `0점 잡기`: BPW34를 가리고 누르면 이후 변화량(+) 표시. 레이저를 비추면 평균이 오르고, 깜빡이면 보라 띠가 두꺼워짐 |
 | 오른쪽 위 | 최근 2분 그래프: 처리량 B/s, FER ppm, Zybo CPU % |
 | 오른쪽 아래 | 로그 (`L` 줄, Nucleo `N` 줄), 명령 입력창 + 버튼 (help, stat, selftest, cap, clear) |
-| 저장 | `pc/logs/session_*.log`(모든 줄), `stats_*.csv`(1초 통계), `capture_*.txt`(`cap` 결과) |
+| 거리 칸 | `기준 거리(cm)` 입력(보정 기록용 라벨), `추정 거리` 표시, `보정 다시 읽기` ([EXPERIMENTS.md](EXPERIMENTS.md) M7) |
+| 저장 | `pc/logs/session_*.log`(모든 줄), `stats_*.csv`(1초 통계), `mon_*.csv`(수광 값 0.1초: lvl, min, max, swing, thr, amp, label_cm), `capture_*.txt`(`cap` 결과) |
 
 ## 8. Zybo 명령 (뷰어 입력창)
 

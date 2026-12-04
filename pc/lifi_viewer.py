@@ -37,6 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import sys  # noqa: E402
 sys.path.insert(0, HERE)
 import lifi_ref  # noqa: E402
+import depth_calib  # noqa: E402
 
 
 def parse_stats(line):
@@ -204,6 +205,22 @@ class Viewer:
         self.mon_canvas.pack(fill="x", pady=(2, 6))
         self.mon_hist = []
         self.mon_base = None
+        # ---- 수중 거리 (깜빡임 폭 -> 거리, pc/depth_calib.py 로 보정) ----
+        deprow = ttk.Frame(right)
+        deprow.pack(fill="x", pady=(0, 4))
+        ttk.Label(deprow, text="기준 거리(cm, 보정 기록용)").pack(side="left")
+        self.depth_label = ttk.Entry(deprow, width=6)
+        self.depth_label.pack(side="left", padx=2)
+        ttk.Button(deprow, text="지움", command=lambda: self.depth_label.delete(0, "end")).pack(side="left")
+        ttk.Button(deprow, text="보정 다시 읽기", command=self.load_depth_cal).pack(side="right", padx=2)
+        self.depth_out = ttk.Label(deprow, text="", font=("Courier", 13, "bold"), foreground="#d62728")
+        self.depth_out.pack(side="left", padx=10)
+        self.mon_csv_fp = open(os.path.join(logdir, f"mon_{stamp}.csv"), "w", newline="", encoding="utf-8")
+        self.mon_csv = csv.writer(self.mon_csv_fp)
+        self.mon_csv.writerow(["t", "lvl", "min", "max", "swing", "thr", "amp", "label_cm"])
+        self.mon_rows = 0
+        self.depth_cal = None
+        self.load_depth_cal(quiet=True)
 
         self.graph = tk.Canvas(right, height=180, bg="white")
         self.graph.pack(fill="x")
@@ -430,7 +447,32 @@ class Viewer:
             txt += f"  0점 대비 {lvl - self.mon_base:+.0f}"
         txt += "  → " + ("깜빡임 보임" if swing > 40 else "빛 있음, 깜빡임 없음" if lvl > (self.mon_base or 0) + 20 else "변화 없음")
         self.mon_label.config(text=txt)
+        lab = self.depth_label.get().strip()
+        self.mon_csv.writerow([round(time.time(), 2), lvl, lo, hi, swing, m.get("thr", ""), m.get("amp", ""), lab])
+        self.mon_rows += 1
+        if self.mon_rows % 10 == 0:  # 1초마다 flush
+            self.mon_csv_fp_flush()
+        rec = f"기록 중 {lab} cm" if lab else ""
+        if self.depth_cal:
+            sw = sorted(h.get("max", h["lvl"]) - h.get("min", h["lvl"]) for h in self.mon_hist[-10:])
+            d, out = depth_calib.estimate(sw[len(sw) // 2], self.depth_cal)  # 1초 중앙값
+            rng = f"{self.depth_cal['d_min']:g}~{self.depth_cal['d_max']:g}"
+            self.depth_out.config(text=f"추정 거리 {d:5.1f} cm" + (f" (보정 범위 {rng} 밖)" if out else "") + f"  {rec}")
+        else:
+            self.depth_out.config(text=rec or "보정 없음 (depth_calib.py)")
         self.draw_monitor()
+
+    def mon_csv_fp_flush(self):
+        try:
+            self.mon_csv_fp.flush()
+        except AttributeError:
+            pass
+
+    def load_depth_cal(self, quiet=False):
+        self.depth_cal = depth_calib.load()
+        if not quiet:
+            self.append("거리 보정 " + (f"읽음: swing = {self.depth_cal['k']:.0f}/(d+{self.depth_cal['d0']:.2f})^2"
+                                     f" + {self.depth_cal['c']:.1f}" if self.depth_cal else "파일 없음 (pc/depth_calib.json)"))
 
     def draw_monitor(self):
         c = self.mon_canvas

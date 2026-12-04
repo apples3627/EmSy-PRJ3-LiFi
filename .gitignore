@@ -25,3 +25,5 @@ __pycache__/
 tests/
 zybo/sim/
 *.pdf
+pc/depth_calib.json
+pc/depth_calib.png
