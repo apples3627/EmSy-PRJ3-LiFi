@@ -95,9 +95,9 @@ void board_init(void)
     USART2->BRR = (APB1_HZ + 57600u) / 115200u;
     USART2->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
 
-    /* 송신 핀: 오픈드레인, 시작은 LED 꺼짐 */
+    /* 송신 핀: 푸시풀 3.3 V 출력 (레이저 모듈 S 직결 또는 2N7000 게이트, 풀업 저항 불필요), 시작은 꺼짐 */
     GPIOA->BSRR = tx_chip_off();
-    gpio_cfg(GPIOA, TX_PIN, GP_OUT_OD);
+    gpio_cfg(GPIOA, TX_PIN, GP_OUT_PP);
 }
 
 void dwt_init(void)

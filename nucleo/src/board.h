@@ -13,7 +13,7 @@
 #define APB2_HZ 64000000UL
 
 /* ---- 핀 배정 (docs/WIRING.md) ----
- * PA8  (D7)   LED 구동: 오픈드레인 + 10 kΩ → 5 V 풀업 → 2N7000 게이트 (TIM2 갱신 + DMA → GPIOA->BSRR)
+ * PA8  (D7)   광 송신: 푸시풀 3.3 V → 레이저 모듈 S 직결, 또는 2N7000 게이트 (TIM2 갱신 + DMA → GPIOA->BSRR)
  * PA9  (D8)   USART1 TX → Zybo JE2 (W16)
  * PA10 (D2)   USART1 RX ← Zybo JE1 (V12)
  * PA2/PA3     USART2 = ST-LINK 가상 COM (통계 출력)
@@ -46,8 +46,8 @@ void link_uart_send(const uint8_t *p, size_t n);
 extern uint32_t tx_dma_buf[TX_DMA_WORDS];
 void tx_phy_init(uint32_t chip_rate_hz);
 void tx_phy_set_rate(uint32_t chip_rate_hz);
-static inline uint32_t tx_chip_on(void) { return 1u << TX_PIN; }         /* BSRR set → 핀 해제(오픈드레인) → LED 켜짐 */
-static inline uint32_t tx_chip_off(void) { return 1u << (TX_PIN + 16u); } /* BSRR reset → 0 V → LED 꺼짐 */
+static inline uint32_t tx_chip_on(void) { return 1u << TX_PIN; }         /* BSRR set → 3.3 V → 레이저 켜짐 */
+static inline uint32_t tx_chip_off(void) { return 1u << (TX_PIN + 16u); } /* BSRR reset → 0 V → 레이저 꺼짐 */
 
 /* SPI2 마스터 (Uno 슬레이브에서 그림 조각 읽기) */
 void spi2_init(void);
