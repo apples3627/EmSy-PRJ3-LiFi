@@ -197,7 +197,7 @@ python pc/lifi_viewer.py --replay pc/logs/session_YYYYmmdd_HHMMSS.log   # 기록
 | 오른쪽 위 | 최근 2분 그래프: 처리량 B/s, FER ppm, Zybo CPU % |
 | 오른쪽 아래 | 로그 (`L` 줄, Nucleo `N` 줄), 명령 입력창 + 버튼 (help, stat, selftest, cap, clear) |
 | 거리 칸 | `기준 거리(cm)` 입력(보정 기록용 라벨), `추정 거리` 표시, `보정 다시 읽기` ([EXPERIMENTS.md](EXPERIMENTS.md) M7) |
-| 저장 | `pc/logs/session_*.log`(모든 줄), `stats_*.csv`(1초 통계), `mon_*.csv`(수광 값 0.1초: lvl, min, max, swing, thr, amp, label_cm), `capture_*.txt`(`cap` 결과) |
+| 저장 | `pc/logs/session_*.log`(모든 줄), `stats_*.csv`(1초 통계), `mon_*.csv`(수광 값 0.1초: lvl, min, max, swing, thr, amp, label_cm, swing_1s, est_cm = 실시간 추정 높이), `capture_*.txt`(`cap` 결과) |
 
 ## 8. Zybo 명령 (뷰어 입력창)
 

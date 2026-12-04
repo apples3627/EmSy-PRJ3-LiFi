@@ -220,7 +220,7 @@ class Viewer:
         self.depth_out.pack(side="left", padx=10)
         self.mon_csv_fp = open(os.path.join(logdir, f"mon_{stamp}.csv"), "w", newline="", encoding="utf-8")
         self.mon_csv = csv.writer(self.mon_csv_fp)
-        self.mon_csv.writerow(["t", "lvl", "min", "max", "swing", "thr", "amp", "label_cm"])
+        self.mon_csv.writerow(["t", "lvl", "min", "max", "swing", "thr", "amp", "label_cm", "swing_1s", "est_cm"])
         self.mon_rows = 0
         self.depth_cal = None
         self.load_depth_cal(quiet=True)
@@ -451,26 +451,29 @@ class Viewer:
         txt += "  → " + ("깜빡임 보임" if swing > 40 else "빛 있음, 깜빡임 없음" if lvl > (self.mon_base or 0) + 20 else "변화 없음")
         self.mon_label.config(text=txt)
         lab = self.depth_label.get().strip()
-        self.mon_csv.writerow([round(time.time(), 2), lvl, lo, hi, swing, m.get("thr", ""), m.get("amp", ""), lab])
-        self.mon_rows += 1
-        if self.mon_rows % 10 == 0:  # 1초마다 flush
-            self.mon_csv_fp_flush()
         if self.scan_win:
             self.scan_win.feed(swing)
         rec = f"기록 중 {lab} cm" if lab else ""
+        sw = sorted(h.get("max", h["lvl"]) - h.get("min", h["lvl"]) for h in self.mon_hist[-10:])
+        med = sw[len(sw) // 2]  # 1초 중앙값
+        est = ""  # CSV est_cm: 추정 높이 (신호 없음/보정 없음이면 빈 칸)
         if self.depth_cal:
-            sw = sorted(h.get("max", h["lvl"]) - h.get("min", h["lvl"]) for h in self.mon_hist[-10:])
-            med = sw[len(sw) // 2]  # 1초 중앙값
             det = self.depth_cal.get("detect")
             if det is not None and med < det:
                 self.depth_out.config(text=f"신호 없음 (깜빡임 폭 {med} < {det:.0f})  {rec}")
             else:
                 d, out = depth_calib.estimate(med, self.depth_cal)
+                est = round(d, 2)
                 rng = f"{self.depth_cal['d_min']:g}~{self.depth_cal['d_max']:g}"
                 self.depth_out.config(text=f"추정 거리 {d:5.1f} cm  (폭 {med})" + (f" 보정 범위 {rng} 밖" if out else "")
                                       + f"  {rec}")
         else:
             self.depth_out.config(text=rec or "보정 없음 (depth_calib.py)")
+        self.mon_csv.writerow([round(time.time(), 2), lvl, lo, hi, swing, m.get("thr", ""), m.get("amp", ""), lab,
+                               med, est])
+        self.mon_rows += 1
+        if self.mon_rows % 10 == 0:  # 1초마다 flush
+            self.mon_csv_fp_flush()
         self.draw_monitor()
 
     def mon_csv_fp_flush(self):
