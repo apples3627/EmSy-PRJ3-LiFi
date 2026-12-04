@@ -116,7 +116,8 @@ class Reader(threading.Thread):
 
 
 class Viewer:
-    GRAPH_KEYS = [("Bps", "#1f77b4", "B/s"), ("fer_ppm", "#d62728", "FER ppm"), ("cpu", "#2ca02c", "CPU %")]
+    GRAPH_KEYS = [("Bps", "#1f77b4", "B/s"), ("fer_ppm", "#d62728", "FER ppm"), ("cpu", "#2ca02c", "CPU %"),
+                  ("thr", "#ff7f0e", "thr(빛 평균)"), ("amp", "#9467bd", "amp(깜빡임)")]
 
     def __init__(self, root, zybo, nucleo, logdir):
         self.root, self.zybo, self.nucleo = root, zybo, nucleo
@@ -273,7 +274,7 @@ class Viewer:
         for i, (key, color, label) in enumerate(self.GRAPH_KEYS):
             vals = [s.get(key, 0) for s in self.history]
             top = max(vals + [1])
-            g.create_text(8 + i * 150, 10, anchor="w", fill=color, text=f"{label} (max {top})")
+            g.create_text(8 + (i % 3) * 190, 10 + (i // 3) * 14, anchor="w", fill=color, text=f"{label} (max {top})")
             if len(vals) < 2:
                 continue
             pts = []
@@ -286,7 +287,43 @@ class Viewer:
         with open(path, "w", encoding="utf-8") as fp:
             fp.write("\n".join(self.cap_lines) + "\nCE\n")
         self.append(f"capture saved: {path} ({len(self.cap_lines)} lines) -> python pc/train_perceptron.py {path}")
+        words = []
+        for line in self.cap_lines:
+            for h in line.split()[2:]:
+                try:
+                    words.append(int(h, 16))
+                except ValueError:
+                    pass
         self.cap_lines = None
+        if words:
+            self.show_capture(words, os.path.basename(path))
+
+    def show_capture(self, words, title):
+        """캡처 파형 창: 위 = XADC 샘플(0~4095 = JA1 0~1 V), 아래 = 슬라이서/비트/잠금/프레임 비트."""
+        x = [w & 0xFFF for w in words]
+        lo, hi = min(x), max(x)
+        win = tk.Toplevel(self.root)
+        win.title(f"capture {title}")
+        W, H, top = 1024, 300, 20
+        c = tk.Canvas(win, width=W, height=H + 90, bg="white")
+        c.pack()
+        span = max(hi - lo, 1)
+        pts = []
+        for i, v in enumerate(x):
+            pts += [i * W / len(x), top + H - (v - lo) * (H - 10) / span]
+        c.create_line(*pts, fill="#1f77b4")
+        mean = sum(x) / len(x)
+        c.create_text(6, 8, anchor="w",
+                      text=f"XADC min {lo}  max {hi}  평균 {mean:.0f}  (≈ {mean / 4095:.3f} V at JA1)  "
+                           f"변화폭 {hi - lo}  →  {'깜빡임 보임' if hi - lo > 80 else '변화 거의 없음 (빛이 일정하거나 없음)'}")
+        for k, (bit, name, color) in enumerate([(15, "slicer", "#d62728"), (14, "bit", "#2ca02c"),
+                                                 (13, "locked", "#9467bd"), (12, "in_frame", "#ff7f0e")]):
+            y0 = top + H + 12 + k * 17
+            c.create_text(4, y0 + 5, anchor="w", text=name, fill=color, font=("Courier", 8))
+            seg = []
+            for i, w in enumerate(words):
+                seg += [60 + i * (W - 60) / len(words), y0 + (0 if (w >> bit) & 1 else 10)]
+            c.create_line(*seg, fill=color)
 
 
 def main():
