@@ -179,6 +179,22 @@ class Viewer:
         self.stat_label = ttk.Label(left, text="", justify="left", font=("Courier", 10))
         self.stat_label.pack(anchor="w")
 
+        # ---- 수광 값 실시간 (Zybo M 줄, 0.1초마다) ----
+        monrow = ttk.Frame(right)
+        monrow.pack(fill="x")
+        self.mon_label = ttk.Label(monrow, text="수광 값: M 줄 대기 중 (Zybo 새 BOOT.BIN 필요)",
+                                   font=("Courier", 13, "bold"), foreground="#1f4e78")
+        self.mon_label.pack(side="left")
+        ttk.Button(monrow, text="0점 잡기 (가리고 누름)", command=self.mon_zero).pack(side="right", padx=2)
+        self.mon_scale = tk.StringVar(value="자동")
+        ttk.Combobox(monrow, textvariable=self.mon_scale, values=["자동", "0~4095"], state="readonly",
+                     width=7).pack(side="right", padx=2)
+        ttk.Label(monrow, text="세로축").pack(side="right")
+        self.mon_canvas = tk.Canvas(right, height=150, bg="white")
+        self.mon_canvas.pack(fill="x", pady=(2, 6))
+        self.mon_hist = []
+        self.mon_base = None
+
         self.graph = tk.Canvas(right, height=180, bg="white")
         self.graph.pack(fill="x")
         self.log = tk.Text(right, height=22, width=90, font=("Courier", 9))
@@ -347,6 +363,8 @@ class Viewer:
                 self.img_label.config(text=f"그림 tag={p[1]} 완성: {p[2]} ms ({len(self.rows_seen)}/64 줄)")
         elif kind == "S":
             self.on_stats(parse_stats(line))
+        elif kind == "M" and line[1:2] == " ":
+            self.on_monitor(parse_stats(line))
         elif kind == "C" and line[1:2] == " ":
             self.cap_lines = [line]
         else:
@@ -383,6 +401,57 @@ class Viewer:
                f"images {s.get('img', 0):>6}   last {s.get('img_ms', 0)} ms")
         self.stat_label.config(text=txt)
         self.draw_graph()
+
+    # ------------------------------------------------------------ 수광 값 실시간
+    def mon_zero(self):
+        if self.mon_hist:
+            last = self.mon_hist[-10:]
+            self.mon_base = sum(m["lvl"] for m in last) / len(last)
+            self.append(f"수광 0점 = {self.mon_base:.0f} (이 값을 빼서 변화량을 표시)")
+
+    def on_monitor(self, m):
+        if not m or "lvl" not in m:
+            return
+        self.mon_hist = (self.mon_hist + [m])[-300:]  # 30초
+        lvl, lo, hi = m["lvl"], m.get("min", m["lvl"]), m.get("max", m["lvl"])
+        swing = hi - lo
+        txt = f"평균 {lvl:4d} ({lvl / 4095:.3f} V)  깜빡임 폭 {swing:4d}"
+        if self.mon_base is not None:
+            txt += f"  0점 대비 {lvl - self.mon_base:+.0f}"
+        txt += "  → " + ("깜빡임 보임" if swing > 40 else "빛 있음, 깜빡임 없음" if lvl > (self.mon_base or 0) + 20 else "변화 없음")
+        self.mon_label.config(text=txt)
+        self.draw_monitor()
+
+    def draw_monitor(self):
+        c = self.mon_canvas
+        c.delete("all")
+        w = max(c.winfo_width(), 400)
+        h = int(c["height"])
+        hist = self.mon_hist
+        if self.mon_scale.get() == "자동":
+            lo_v = min(m.get("min", m["lvl"]) for m in hist)
+            hi_v = max(m.get("max", m["lvl"]) for m in hist)
+            pad = max(5, (hi_v - lo_v) // 10)
+            lo_v, hi_v = max(0, lo_v - pad), min(4095, hi_v + pad)
+        else:
+            lo_v, hi_v = 0, 4095
+        span = max(hi_v - lo_v, 1)
+
+        def y(v):
+            return h - 4 - (h - 24) * (v - lo_v) / span
+
+        def x(i):
+            return w * i / 299.0
+        if len(hist) >= 2:
+            band = [(x(i), y(m.get("max", m["lvl"]))) for i, m in enumerate(hist)]
+            band += [(x(i), y(m.get("min", m["lvl"]))) for i, m in reversed(list(enumerate(hist)))]
+            c.create_polygon(*[v for p in band for v in p], fill="#e3d7f2", outline="")
+            c.create_line(*[v for i, m in enumerate(hist) for v in (x(i), y(m.get("thr", 0)))], fill="#ff7f0e", dash=(4, 3))
+            c.create_line(*[v for i, m in enumerate(hist) for v in (x(i), y(m["lvl"]))], fill="#1f77b4", width=2)
+        if self.mon_base is not None and lo_v <= self.mon_base <= hi_v:
+            c.create_line(0, y(self.mon_base), w, y(self.mon_base), fill="#888", dash=(2, 2))
+        c.create_text(6, 9, anchor="w", font=("TkDefaultFont", 9),
+                      text=f"파랑 평균  보라 띠 최소~최대(깜빡임)  주황 점선 thr  회색 0점   축 {lo_v}~{hi_v}  (최근 30초)")
 
     def draw_graph(self):
         g = self.graph

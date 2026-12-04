@@ -104,6 +104,7 @@ static volatile uint8_t g_rate = LIFI_RATE_DEFAULT;
 static volatile uint16_t g_ack_delay_ms = 0;
 static volatile uint8_t g_write_bad = 0;
 static volatile uint32_t g_ctrl_base = RX_CTRL_EN | RX_CTRL_IRQ_EN;
+static volatile uint8_t g_mon = 1; /* 1: 수광 값 M 줄을 0.1초마다 출력 (명령 mon 0|1) */
 
 /* 그림 버퍼 (mtxImage) */
 static uint8_t g_img[LIFI_IMG_BYTES];
@@ -623,6 +624,33 @@ static void task_logger(void *arg)
     }
 }
 
+/* ------------------------------------------------------------------ 태스크: Monitor (수광 값 실시간) */
+/* 0.1초마다 2 ms 동안 PL의 원시 샘플(XADC LPF)을 연속으로 읽어 평균/최소/최대를 낸다.
+ * 레이저가 깜빡이면 max - min 이 커지고, 빛이 닿기만 하면 평균이 오른다. 우선순위 1 (가장 낮음). */
+static void task_monitor(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        if (!g_mon) continue;
+        uint32_t lo = 4095u, hi = 0, sum = 0, n = 0;
+        XTime t0, t;
+        XTime_GetTime(&t0);
+        do {
+            uint32_t x = (rx_rd(RX_SAMPLE) >> 16) & 0xFFFu;
+            if (x < lo) lo = x;
+            if (x > hi) hi = x;
+            sum += x;
+            n++;
+            XTime_GetTime(&t);
+        } while ((t - t0) < (XTime)(COUNTS_PER_SECOND / 500u) && n < 100000u);
+        uint32_t status = rx_rd(RX_STATUS);
+        con_printf("M lvl=%lu min=%lu max=%lu thr=%lu amp=%lu\r\n", (unsigned long)(sum / (n ? n : 1)),
+                   (unsigned long)lo, (unsigned long)hi, (unsigned long)((status >> 16) & 0xFFFu),
+                   (unsigned long)(rx_rd(RX_AMP) & 0xFFFu));
+    }
+}
+
 /* ------------------------------------------------------------------ 자가 시험 (PL 루프백) */
 static void selftest(unsigned noise, unsigned isi)
 {
@@ -689,7 +717,7 @@ static void capture_dump(void)
 static void help(void)
 {
     con_printf("L commands: dec pl|ps|nn  w N  arq 0|1  delay MS  rate N|pot  thr auto|V\r\n");
-    con_printf("L           k N  minamp N  invert 0|1  selftest [noise] [isi]  cap  wt i v  bias v  stat  clear\r\n");
+    con_printf("L           k N  minamp N  invert 0|1  selftest [noise] [isi]  cap  wt i v  bias v  stat  clear  mon 0|1\r\n");
 }
 
 static void do_command(char *line)
@@ -747,6 +775,9 @@ static void do_command(char *line)
         sw_decoder_config();
     } else if (!strcmp(cmd, "selftest")) {
         selftest(n >= 2 ? (unsigned)v1 : 6u, n >= 3 ? (unsigned)v2 : 2u);
+    } else if (!strcmp(cmd, "mon") && n >= 2) {
+        g_mon = (uint8_t)(v1 != 0);
+        log_msg("monitor %s", g_mon ? "on" : "off");
     } else if (!strcmp(cmd, "cap")) {
         capture_dump();
     } else if (!strcmp(cmd, "wt") && n >= 3) {
@@ -860,6 +891,7 @@ static void task_init(void *arg)
     xTaskCreate(task_cmd, "Cmd", 2048, NULL, 2, NULL);
     xTaskCreate(task_display, "Display", 1536, NULL, 2, NULL);
     xTaskCreate(task_logger, "Logger", 2048, NULL, 1, &hLogger);
+    xTaskCreate(task_monitor, "Monitor", 1024, NULL, 1, NULL);
     xTimerStart(tmrStats, 0);
     help();
     vTaskDelete(NULL);

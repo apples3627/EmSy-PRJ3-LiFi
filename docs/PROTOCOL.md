@@ -84,6 +84,7 @@ NSS를 내리고 80 µs 뒤 35 B를 바이트마다 60 µs 간격으로 읽는�
 | R | `R row hex16` | 그림 한 줄 (8 B) |
 | D | `D tag ms` | 그림 완성, 첫 조각부터 걸린 시간 |
 | S | `S ok= crc= abort= dup= Bps= fer_ppm= ber_ppm= cpu= swload_permil= proc_us= dec= rate= delay= thr= amp= lock= viol= sfd= link= img= img_ms=` | 1초 통계 |
+| M | `M lvl= min= max= thr= amp=` | 0.1초마다, 2 ms 동안 읽은 XADC 원시값(0~4095 = JA1 0~1 V)의 평균·최소·최대 (`mon 0`으로 끔) |
 | L | `L text` | 로그 |
 | C / CE | `C n w0 .. w15` (16비트 hex) / `CE` | 캡처 64줄 = 1024 샘플 |
 
