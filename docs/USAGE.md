@@ -79,3 +79,5 @@ Nucleo 쪽 PC 터미널(115200)에서도 `laser on|off|HZ|data`를 쓸 수 있�
 | 4 | 뷰어 `보정 다시 읽기` → `추정 거리 N cm` 실시간 표시 |
 
 보드 없이 시험: `python pc/depth_calib.py --synthetic`.
+
+**스캔 이미지**: 뷰어 `스캔 모드` → 칸 수·간격 설정 → 칸마다 센서를 옮기고 **스페이스**(1초 측정, Backspace = 되돌리기) → `저장` → `pc/logs/scan_*.csv`, `scan_*.png` (반사 지도, 보정이 있으면 깊이 지도). 자세히는 [EXPERIMENTS.md](EXPERIMENTS.md) M7-2.

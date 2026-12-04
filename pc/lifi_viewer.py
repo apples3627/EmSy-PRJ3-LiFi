@@ -38,6 +38,7 @@ import sys  # noqa: E402
 sys.path.insert(0, HERE)
 import lifi_ref  # noqa: E402
 import depth_calib  # noqa: E402
+import lifi_scan  # noqa: E402
 
 
 def parse_stats(line):
@@ -213,6 +214,8 @@ class Viewer:
         self.depth_label.pack(side="left", padx=2)
         ttk.Button(deprow, text="지움", command=lambda: self.depth_label.delete(0, "end")).pack(side="left")
         ttk.Button(deprow, text="보정 다시 읽기", command=self.load_depth_cal).pack(side="right", padx=2)
+        ttk.Button(deprow, text="스캔 모드", command=self.open_scan).pack(side="right", padx=2)
+        self.scan_win = None
         self.depth_out = ttk.Label(deprow, text="", font=("Courier", 13, "bold"), foreground="#d62728")
         self.depth_out.pack(side="left", padx=10)
         self.mon_csv_fp = open(os.path.join(logdir, f"mon_{stamp}.csv"), "w", newline="", encoding="utf-8")
@@ -452,6 +455,8 @@ class Viewer:
         self.mon_rows += 1
         if self.mon_rows % 10 == 0:  # 1초마다 flush
             self.mon_csv_fp_flush()
+        if self.scan_win:
+            self.scan_win.feed(swing)
         rec = f"기록 중 {lab} cm" if lab else ""
         if self.depth_cal:
             sw = sorted(h.get("max", h["lvl"]) - h.get("min", h["lvl"]) for h in self.mon_hist[-10:])
@@ -467,6 +472,12 @@ class Viewer:
             self.mon_csv_fp.flush()
         except AttributeError:
             pass
+
+    def open_scan(self):
+        if self.scan_win:
+            self.scan_win.win.lift()
+        else:
+            self.scan_win = lifi_scan.ScanWindow(self)
 
     def load_depth_cal(self, quiet=False):
         self.depth_cal = depth_calib.load()
