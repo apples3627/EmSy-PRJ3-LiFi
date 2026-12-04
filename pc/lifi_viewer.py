@@ -31,8 +31,12 @@ except ImportError:  # --replay 는 pyserial 없이도 된다
     serial = None
 
 IMG = 64
-SCALE = 6
+SCALE = 5      # 받은 그림
+SCALE_S = 3    # 기준 그림 / 비교 그림
 HERE = os.path.dirname(os.path.abspath(__file__))
+import sys  # noqa: E402
+sys.path.insert(0, HERE)
+import lifi_ref  # noqa: E402
 
 
 def parse_stats(line):
@@ -144,6 +148,7 @@ class Viewer:
         root.columnconfigure(1, weight=1)
         root.rowconfigure(0, weight=1)
 
+        ttk.Label(left, text="받은 그림").pack(anchor="w")
         self.canvas = tk.Canvas(left, width=IMG * SCALE, height=IMG * SCALE, bg="black", highlightthickness=0)
         self.canvas.pack()
         self.photo = tk.PhotoImage(width=IMG, height=IMG)
@@ -151,6 +156,26 @@ class Viewer:
         self.canvas_img = self.canvas.create_image(0, 0, anchor="nw", image=self.big)
         self.img_label = ttk.Label(left, text="그림 대기 중", font=("TkDefaultFont", 11, "bold"))
         self.img_label.pack(pady=4)
+
+        # ---- 기준 그림(송신한 그림)과 비교 ----
+        self.refs = lifi_ref.references()
+        names = ["자동 (가장 비슷한 것)"] + [n for n, _ in self.refs]
+        selrow = ttk.Frame(left)
+        selrow.pack(fill="x")
+        ttk.Label(selrow, text="기준 그림").pack(side="left")
+        self.ref_var = tk.StringVar(value=names[0])
+        cb = ttk.Combobox(selrow, textvariable=self.ref_var, values=names, state="readonly", width=24)
+        cb.pack(side="left", padx=4)
+        cb.bind("<<ComboboxSelected>>", lambda _e: self.update_compare())
+        cmp_row = ttk.Frame(left)
+        cmp_row.pack(pady=3)
+        self.ref_canvas, self.ref_photo, self.ref_item = self._small_canvas(cmp_row, "보낸 그림 (기준)")
+        self.diff_canvas, self.diff_photo, self.diff_item = self._small_canvas(cmp_row, "비교: 빨강 틀림 / 회색 못 받음")
+        ttk.Label(left, text="프레임 0~15 (4줄씩): 회색 못 받음 / 초록 일치 / 빨강 틀림").pack(anchor="w")
+        self.frame_strip = tk.Canvas(left, width=IMG * SCALE, height=22, bg="white", highlightthickness=0)
+        self.frame_strip.pack()
+        self.cmp_label = ttk.Label(left, text="", justify="left", font=("Courier", 10), foreground="#1f4e78")
+        self.cmp_label.pack(anchor="w", pady=2)
         self.stat_label = ttk.Label(left, text="", justify="left", font=("Courier", 10))
         self.stat_label.pack(anchor="w")
 
@@ -166,7 +191,95 @@ class Viewer:
         for label, c in [("help", "help"), ("stat", "stat"), ("selftest", "selftest"), ("cap", "cap"), ("clear", "clear")]:
             ttk.Button(bar, text=label, command=lambda c=c: self.send(c)).pack(side="left", padx=2)
         self.redraw_image()
+        self.update_compare()
         root.after(30, self.poll)
+
+    def _small_canvas(self, parent, title):
+        f = ttk.Frame(parent)
+        f.pack(side="left", padx=4)
+        ttk.Label(f, text=title, font=("TkDefaultFont", 9)).pack()
+        c = tk.Canvas(f, width=IMG * SCALE_S, height=IMG * SCALE_S, bg="black", highlightthickness=0)
+        c.pack()
+        ph = tk.PhotoImage(width=IMG, height=IMG)
+        item = c.create_image(0, 0, anchor="nw", image=ph.zoom(SCALE_S))
+        c.zoomed = None
+        return c, ph, item
+
+    @staticmethod
+    def _bit(buf, x, y):
+        return (buf[y * 8 + x // 8] >> (7 - x % 8)) & 1
+
+    def current_ref(self):
+        """선택된 기준 그림 (이름, 512 B). 자동이면 받은 줄에서 틀린 비트가 가장 적은 것."""
+        name = self.ref_var.get()
+        for n, d in self.refs:
+            if n == name:
+                return n, d
+        rows = sorted(self.rows_seen)
+        if not rows:
+            return self.refs[0]
+
+        def err(d):
+            return sum(lifi_ref.bit_errors(self.img[r * 8:r * 8 + 8], d[r * 8:r * 8 + 8]) for r in rows)
+        return min(self.refs, key=lambda nd: err(nd[1]))
+
+    def update_compare(self):
+        name, ref = self.current_ref()
+        diff_rows, ref_rows = [], []
+        frame_state = []
+        bad_bits = 0
+        good_rows = 0
+        for y in range(IMG):
+            seen = y in self.rows_seen
+            rr, dr = [], []
+            row_bad = 0
+            for x in range(IMG):
+                rb = self._bit(ref, x, y)
+                rr.append("#ffffff" if rb else "#000000")
+                if not seen:
+                    dr.append("#555555")
+                    continue
+                gb = self._bit(self.img, x, y)
+                if gb != rb:
+                    row_bad += 1
+                    dr.append("#ff2020")
+                else:
+                    dr.append("#a8e6a8" if rb else "#0f2f0f")
+            ref_rows.append("{" + " ".join(rr) + "}")
+            diff_rows.append("{" + " ".join(dr) + "}")
+            if seen:
+                bad_bits += row_bad
+                good_rows += row_bad == 0
+        for f in range(16):
+            rows = range(f * 4, f * 4 + 4)
+            if not all(r in self.rows_seen for r in rows):
+                frame_state.append("#bbbbbb")
+            elif any(lifi_ref.bit_errors(self.img[r * 8:r * 8 + 8], ref[r * 8:r * 8 + 8]) for r in rows):
+                frame_state.append("#ff2020")
+            else:
+                frame_state.append("#2ca02c")
+        self.ref_photo.put(" ".join(ref_rows), to=(0, 0))
+        self.diff_photo.put(" ".join(diff_rows), to=(0, 0))
+        for c, ph, item in ((self.ref_canvas, self.ref_photo, self.ref_item),
+                            (self.diff_canvas, self.diff_photo, self.diff_item)):
+            c.zoomed = ph.zoom(SCALE_S)
+            c.itemconfig(item, image=c.zoomed)
+        fs = self.frame_strip
+        fs.delete("all")
+        cw = IMG * SCALE / 16
+        for f, col in enumerate(frame_state):
+            fs.create_rectangle(f * cw + 1, 2, (f + 1) * cw - 1, 20, fill=col, outline="")
+            fs.create_text(f * cw + cw / 2, 11, text=str(f), font=("Courier", 8))
+        n_seen = len(self.rows_seen)
+        bits = n_seen * IMG
+        lost = [f for f, col in enumerate(frame_state) if col == "#bbbbbb"]
+        wrong = [f for f, col in enumerate(frame_state) if col == "#ff2020"]
+        self.cmp_label.config(text=(
+            f"기준 {name}\n"
+            f"받은 줄 {n_seen}/64   일치 줄 {good_rows}   틀린 비트 {bad_bits}"
+            f" ({(bad_bits / bits * 100) if bits else 0:.2f} %)\n"
+            f"못 받은 프레임 {lost if lost else '없음'}\n"
+            f"틀린 프레임 {wrong if wrong else '없음'}"))
 
     # ------------------------------------------------------------ 입출력
     def send(self, text):
@@ -194,6 +307,9 @@ class Viewer:
                 self.raw_log.write(f"{src} {line}\n")
                 self.handle(src, line)
         self.raw_log.flush()
+        if getattr(self, "cmp_dirty", False):  # 줄이 여러 개 와도 비교는 한 번만 다시 그림
+            self.cmp_dirty = False
+            self.update_compare()
         self.root.after(30, self.poll)
 
     # ------------------------------------------------------------ 줄 처리
@@ -216,6 +332,7 @@ class Viewer:
             self.rows_seen.clear()
             self.img_label.config(text=f"그림 tag={line[2:]} 받는 중")
             self.redraw_image()
+            self.update_compare()
         elif kind == "R":
             r = parse_row(line)
             if r and 0 <= r[0] < IMG:
@@ -223,6 +340,7 @@ class Viewer:
                 self.img[row * 8:(row + 1) * 8] = data
                 self.rows_seen.add(row)
                 self.draw_row(row)
+                self.cmp_dirty = True
         elif kind == "D":
             p = line.split()
             if len(p) >= 3:
@@ -274,12 +392,13 @@ class Viewer:
         for i, (key, color, label) in enumerate(self.GRAPH_KEYS):
             vals = [s.get(key, 0) for s in self.history]
             top = max(vals + [1])
-            g.create_text(8 + (i % 3) * 190, 10 + (i // 3) * 14, anchor="w", fill=color, text=f"{label} (max {top})")
+            g.create_text(8 + (i % 3) * 210, 9 + (i // 3) * 15, anchor="w", fill=color,
+                          font=("TkDefaultFont", 9), text=f"{label} (max {top})")
             if len(vals) < 2:
                 continue
             pts = []
             for j, v in enumerate(vals):
-                pts += [w * j / 119.0, h - 6 - (h - 26) * v / top]
+                pts += [w * j / 119.0, h - 6 - (h - 44) * v / top]
             g.create_line(*pts, fill=color, width=2)
 
     def save_capture(self):

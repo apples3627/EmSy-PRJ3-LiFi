@@ -190,7 +190,9 @@ python pc/lifi_viewer.py --replay pc/logs/session_YYYYmmdd_HHMMSS.log   # 기록
 
 | 화면 | 내용 |
 |---|---|
-| 왼쪽 | 받은 64×64 그림 (한 줄씩 채워짐), 그림 완성 시간, 현재 통계 |
+| 왼쪽 위 | 받은 64×64 그림 (한 줄씩 채워짐), 그림 완성 시간 |
+| 왼쪽 가운데 | **기준 그림**(보낸 그림: Nucleo 내장 / selftest / Uno 그림, 자동 선택) + **비교 그림**(빨강 = 틀린 픽셀, 회색 = 못 받은 줄), 프레임 0~15 상태 띠, 틀린 비트 수 |
+| 왼쪽 아래 | 현재 통계 (rate, ok, crc, abort, thr, amp ...) |
 | 오른쪽 위 | 최근 2분 그래프: 처리량 B/s, FER ppm, Zybo CPU % |
 | 오른쪽 아래 | 로그 (`L` 줄, Nucleo `N` 줄), 명령 입력창 + 버튼 (help, stat, selftest, cap, clear) |
 | 저장 | `pc/logs/session_*.log`(모든 줄), `stats_*.csv`(1초 통계), `capture_*.txt`(`cap` 결과) |
