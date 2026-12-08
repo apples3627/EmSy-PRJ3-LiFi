@@ -28,7 +28,7 @@ Uno (서보 2 + 레이저 D8 + DM2007 A0) --SPI/I2C--> Nucleo --레이저 LiFi--
 | A0 (PC0) | DM2007 AO | AVcc 5 V 기준 ADC |
 | D2 | 버튼 → GND | 내부 풀업, 누르면 스캔 1회 / 연속 스캔 중이면 멈춤 |
 | D10 / D11 / D12 / D13 | Nucleo PB12 / PB15 / PB14 / PB13 | 기존 SPI 배선 그대로 |
-| A4 / A5 | Nucleo PB9 / PB8 | 기존 I2C 배선 그대로 (4.7 kΩ → 5 V) |
+| A4 / A5 | Nucleo PB9 / PB8 | **선택**. 없어도 된다: Nucleo가 SPI 조각 첫 바이트 0x5B로 스캐너를 알아보고, 행 요청·스캔 명령도 SPI MOSI로 보낸다. 빼 두면 Uno 내부 풀업이 선을 붙잡아 둔다 |
 
 이전 스케치(`lifi_uno`)의 D7 상태 LED는 쓰지 않는다. HDMI는 Zybo **HDMI TX** 단자(J11)에 모니터를 꽂으면 된다.
 
@@ -51,7 +51,8 @@ PC에는 **Zybo만** 연결한다. 뷰어 스캔 버튼(1회 / 연속 / 정지)�
 ```
 PC 뷰어 --USB-UART--> Zybo PS 콘솔 "scan once|loop|stop"
         --PL AXI UART-lite (기존 ACK 역방향 선)--> Nucleo USART1  LINK_SCAN_CMD(0x24, 0 정지 / 1 1회 / 2 연속)
-        --I2C 05 a--> Uno  → 서보 D5·D6 스캔 시작 → 지도는 다시 레이저 LiFi로 Zybo에
+        --SPI MOSI 0x40|a (I2C가 연결돼 있으면 I2C 05 a)--> Uno  → 서보 D5·D6 스캔 시작
+        → 지도는 다시 레이저 LiFi로 Zybo에
 ```
 
 | 단계 | 확인할 로그 |
@@ -129,6 +130,17 @@ Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 
 3. 모니터의 입력 소스가 HDMI인지 확인한다.
 4. 이 HDMI 출력은 25.0 MHz 픽셀 클럭을 쓴다. 표준 값 25.175 MHz와 조금 달라 일부 모니터가 받지 못할 수 있다.
 
+### 7.1 Uno 메모리 (2026-12-08 보드에서 확인)
+
+처음 올린 스케치는 부팅 직후 멈췄다. 원인은 두 가지였다.
+
+| 원인 | 증상 | 조치 |
+|---|---|---|
+| 지도 512 B 때문에 RAM 부족 (스케줄러 시작 전 남은 힙 429 B, FreeRTOS idle 태스크 + 타이머 태스크·큐에 약 470 B 필요) | 스케줄러 시작 때 `malloc` 실패, 기본 훅이 D13(SPI SCK)을 깜빡이며 정지. USB 출력 없음 | 지도를 8비트(ADC/4, 256 B)로 저장. USB `X,Y,ADC` 줄은 10비트 그대로(학습 데이터 영향 없음), LiFi 지도는 `v×4+2`(±2) |
+| I2C(A4/A5) 선이 없는데 TWI를 켜고 내부 풀업을 끔 | 떠 있는 선 잡음으로 TWI 인터럽트 반복 가능 | 내부 풀업 켬, 버스 오류 반복 시 TWI 재시작 |
+
+이제 부팅하면 USB에 `boot: ...`와 남은 힙(바이트)을 찍고, 메모리 부족·스택 넘침은 `FATAL: ...`로 알린다.
+
 ## 8. 검증 범위
 
 | 항목 | 방법 | 결과 |
@@ -140,6 +152,6 @@ Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 
 | HDMI 블록 레지스터·타이밍 | iverilog (`-DSIM`) | ID·쓰기·읽기 정상, 1프레임 = 800×525 |
 | CNN C 추론 | `export_weights.py --check`, 무작위 모델 | PyTorch 대비 로짓 차이 4×10⁻⁷ |
 | 받은 int8 가중치 + ROI 전처리 | `export_weights.py ~/Desktop/weight --check` | C = numpy (3.7×10⁻⁷), onnxruntime과 분류 일치 |
-| 스캔 제어 | Uno 컴파일(플래시 65 %, RAM 871 B), Nucleo `make` | 통과 (보드 동작은 미검증) |
+| 스캔 제어 (보드) | Zybo 콘솔 `scan once` → Nucleo → SPI → Uno | Uno가 180×180도 스캔 시작, `scan stop`으로 중단 확인 (I2C 선 없이) |
 | 뷰어 | 가짜 `G`/`K`/HDMI 로그를 `--replay` | 지도·진행 막대, 추론 상자·확률 막대·최근 목록, HDMI 상태 표시, `zscan_*.csv`·`ai_*.csv` 저장 |
 | **미검증** | Vivado 합성·배치, 실제 모니터 출력, 보드 3개 연동 | 보드에서 확인 필요 |

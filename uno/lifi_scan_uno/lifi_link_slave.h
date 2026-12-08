@@ -2,8 +2,11 @@
 // lifi_link_slave.h - Uno scan map -> Nucleo (SPI slave 35 B chunks + I2C slave 0x42 status)
 //
 // The Nucleo firmware reads the scan map exactly like the old picture source (docs/PROTOCOL.md):
-//   SPI chunk 35 B : 0x5A | (scan_seq<<4 | row) | 16 cells x uint16 little-endian (32 B) | sum(bytes 1..33)
-//                    chunk index = scan row 0..15, 16 chunks = 256 cells = 512 B
+//   SPI chunk 35 B : 0x5B | (scan_seq<<4 | row) | 16 cells x uint16 little-endian (32 B) | sum(bytes 1..33)
+//                    0x5B (picture Uno sends 0x5A) tells the Nucleo this is the scanner, so it works
+//                    without I2C. chunk index = scan row 0..15, 16 chunks = 256 cells = 512 B
+//   SPI MOSI       : byte 0 = 0x80|row -> send that row in this same chunk (no I2C SEEK needed)
+//                    byte 1 = 0x40|a   -> scan command a: 0 stop, 1 one scan, 2 continuous (0 = none)
 //   I2C read  4 B  : 0xC3, 0x81 (bit7 = scan-map source), scan_seq & 0x7F, current row
 //   I2C write 2 B  : 0x01 SELECT (row 0) / 0x04 SEEK row
 //                    0x05 SCAN arg: 0 stop, 1 one scan, 2 continuous (PC viewer -> Nucleo "scan ..." -> here)
@@ -25,14 +28,15 @@ static volatile uint8_t linkPos;      // bytes clocked out in this SS window
 static volatile uint8_t linkSum;
 static volatile uint16_t linkLatch;
 static volatile uint16_t linkChunks, linkShort, linkI2c;
-static volatile uint16_t (*linkMap)[16];  // scanMap owned by the sketch
+static volatile uint8_t (*linkMap)[16];  // scanMap owned by the sketch (ADC/4, 0xFF = not measured)
 static volatile uint8_t linkScanReq = 0xFF;  // 0xFF none, else 0x05 argument (read by the scan task)
 
 static uint8_t linkByte(uint8_t p) {
     if (p == 1) return (uint8_t)((linkSeq << 4) | (linkRow & 0x0F));
     uint8_t i = p - 2;  // 0..31
     if (!(i & 1)) {
-        linkLatch = linkMap[linkRow & 0x0F][i >> 1];
+        uint8_t c = linkMap[linkRow & 0x0F][i >> 1];
+        linkLatch = (c == 0xFF) ? 0xFFFF : (uint16_t)c * 4 + 2;
         return (uint8_t)linkLatch;
     }
     return (uint8_t)(linkLatch >> 8);
@@ -43,13 +47,19 @@ static void linkRestart(uint8_t row) {
     linkRow = row & 0x0F;
     linkPos = 0;
     linkSum = 0;
-    SPDR = 0x5A;  // first byte is ready before SS goes low
+    SPDR = 0x5B;  // first byte is ready before SS goes low (0x5B = scan-map source)
 }
 
 ISR(SPI_STC_vect) {
+    uint8_t rx = SPDR;  // byte just received from the Nucleo (MOSI)
     uint8_t p = linkPos + 1;
     linkPos = p;
     uint8_t v;
+    if (p == 1 && (rx & 0x80)) {
+        linkRow = rx & 0x0F;  // row requested by the Nucleo, sent from byte 1 on
+    } else if (p == 2 && (rx & 0xC0) == 0x40 && (rx & 0x3F) <= 2) {
+        linkScanReq = rx & 0x3F;  // scan command over SPI (I2C not wired)
+    }
     if (p < LINK_CHUNK_LEN - 1) {
         v = linkByte(p);
         linkSum += v;
@@ -120,7 +130,7 @@ ISR(TWI_vect) {
     TWCR = LINK_TWCR_ACK;
 }
 
-static void linkSlaveInit(volatile uint16_t (*map)[16]) {
+static void linkSlaveInit(volatile uint8_t (*map)[16]) {
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
         linkMap = map;
         // SPI slave: MISO output, SS/MOSI/SCK inputs (PB0 laser output is left alone)
@@ -130,8 +140,10 @@ static void linkSlaveInit(volatile uint16_t (*map)[16]) {
         linkRestart(0);
         PCICR |= _BV(PCIE0);
         PCMSK0 = _BV(PCINT2);
-        // TWI slave, internal pull-ups off (external 4.7 k to 5 V)
-        PORTC &= ~(_BV(PC4) | _BV(PC5));
+        // TWI slave. Internal pull-ups ON: with A4/A5 unconnected (SPI-only wiring) floating lines
+        // cause TWI bus-error interrupts without end and the sketch stops. With the external
+        // 4.7 k to 5 V the internal ~35 k in parallel does no harm.
+        PORTC |= _BV(PC4) | _BV(PC5);
         TWAR = (LINK_I2C_ADDR << 1);
         TWCR = LINK_TWCR_ACK;
     }
@@ -152,7 +164,7 @@ static void linkNewScan() {
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { ++linkSeq; }
     for (uint8_t r = 0; r < 16; ++r) {
         for (uint8_t c = 0; c < 16; ++c) {
-            ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { linkMap[r][c] = 0xFFFF; }
+            linkMap[r][c] = 0xFF;
         }
     }
 }

@@ -58,7 +58,12 @@ static uint16_t cell_time_ms = 100;
 static bool fullRange = true;
 static const int FULL_MIN_US = 500;
 static const int FULL_MAX_US = 2500;
-static volatile uint16_t scanMap[GRID][GRID]; // 512 bytes, outside the task stack; also read by the SPI ISR.
+// 8-bit map (ADC / 4, 0xFF = not measured yet): 256 B instead of 512 B. With 512 B the RAM left for
+// FreeRTOS was too small and the scheduler could not create its timer task (sketch stopped at boot).
+// USB X,Y,ADC lines keep the full 10-bit value; the Nucleo/LiFi map sends v*4+2 (+-2 ADC).
+static volatile uint8_t scanMap[GRID][GRID];
+static inline uint8_t mapCell(uint16_t adc) { uint16_t v = adc >> 2; return v > 254 ? 254 : (uint8_t)v; }
+static inline uint16_t mapAdc(uint8_t v) { return (uint16_t)v * 4 + 2; }
 static SemaphoreHandle_t semBtn;
 static bool loopScan;
 static uint16_t overrunCount;
@@ -347,7 +352,7 @@ static void printMap() {
     for (uint8_t row = 0; row < GRID; ++row) {
         RegisterSerial.print(row);
         for (uint8_t col = 0; col < GRID; ++col) {
-            uint16_t value = scanMap[row][col];
+            uint16_t value = mapAdc(scanMap[row][col]);  // stored as ADC/4 (+-2)
             RegisterSerial.print(',');
             RegisterSerial.print(value);
             if (value < minADC) minADC = value;
@@ -425,7 +430,7 @@ static void scan_once() {
                 abortScan();
                 return;
             }
-            ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { scanMap[row][col] = adc; }
+            scanMap[row][col] = mapCell(adc);  // one byte: atomic for the SPI ISR
             RegisterSerial.print(col);
             RegisterSerial.print(',');
             RegisterSerial.print(row);
@@ -727,6 +732,23 @@ static void bootMsg(const char *s) {
 }
 #define BOOT(msg) bootMsg(PSTR(msg "\r\n"))
 
+// FreeRTOS failure hooks: the library default blinks D13, which is SPI SCK here (pin fight with
+// the Nucleo) and says nothing. Report on the USB serial port instead, then stop.
+extern "C" void vApplicationMallocFailedHook(void) {
+    cli();
+    BOOT("FATAL: FreeRTOS malloc failed (RAM full)");
+    for (;;) {}
+}
+extern "C" void vApplicationStackOverflowHook(TaskHandle_t, char *name) {
+    cli();
+    BOOT("FATAL: FreeRTOS stack overflow in task:");
+    for (; *name; ++name) {
+        while (!(UCSR0A & _BV(UDRE0))) {}
+        UDR0 = *name;
+    }
+    for (;;) {}
+}
+
 // D2 (INT0) button to GND. Only gives a semaphore; the task debounces.
 static void onButton() {
     xSemaphoreGiveFromISR(semBtn, NULL);
@@ -748,7 +770,7 @@ void setup() {
         registerFatal();
     }
     for (uint8_t r = 0; r < GRID; ++r)
-        for (uint8_t c = 0; c < GRID; ++c) scanMap[r][c] = 0xFFFF;
+        for (uint8_t c = 0; c < GRID; ++c) scanMap[r][c] = 0xFF;
     linkSlaveInit(scanMap);
     BOOT("boot: Nucleo link (SPI slave, I2C 0x42) ok");
     DDRD &= ~_BV(PD2);
@@ -758,7 +780,20 @@ void setup() {
         BOOT("FATAL: scan task (heap)");
         registerFatal();
     }
-    BOOT("boot: starting scheduler");
+    {   // vTaskStartScheduler() still allocates the idle task and the timer task + queue (~470 B)
+        uint16_t lo = 0, hi = 1500;
+        while (lo < hi) {
+            uint16_t mid = (lo + hi + 1) / 2;
+            void *p = malloc(mid);
+            if (p) { free(p); lo = mid; } else { hi = mid - 1; }
+        }
+        char t[8];
+        uint8_t k = 0;
+        do { t[k++] = '0' + lo % 10; lo /= 10; } while (lo);
+        BOOT("boot: free heap before scheduler (bytes):");
+        while (k) { while (!(UCSR0A & _BV(UDRE0))) {} UDR0 = t[--k]; }
+        BOOT("");
+    }
     // Arduino_FreeRTOS starts the scheduler after setup() returns.
 }
 

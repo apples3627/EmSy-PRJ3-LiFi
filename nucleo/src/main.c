@@ -98,6 +98,7 @@ static volatile uint8_t uno_ok, link_state; /* 0 수립 중, 1 송신 중, 2 휴
 /* PC "scan once|loop|stop" → Ui가 기록, Source 태스크가 I2C(0x05)로 Uno에 전달 (I2C는 Source만 쓴다) */
 #define SCAN_REQ_NONE 0xFFu
 static volatile uint8_t scan_req = SCAN_REQ_NONE;
+static volatile uint8_t uno_i2c; /* 1: Uno가 I2C 상태에 응답 (없으면 SPI만 사용) */
 
 /* ------------------------------------------------------------------ 통계 블록 (lockStats) */
 typedef struct {
@@ -494,48 +495,78 @@ static int uno_cmd(uint8_t cmd, uint8_t arg)
     return i2c1_write(UNO_I2C_ADDR, b, 2);
 }
 
-/* PC 스캔 요청을 Uno에 전달: 0x05 arg (0 정지, 1 1회, 2 연속) */
+/* Uno SPI 조각 한 번 읽기 (35 B). MOSI 0 = 0x80|idx (이 행을 이번 조각으로 보내 달라, 스캐너 Uno),
+ * MOSI 1 = 0x40|a (스캔 명령, 없으면 0). MISO 0 = 0x5A 그림 Uno / 0x5B 스캔 Uno.
+ * 반환: 0 정상 (out, *mark), -1 실패 (*mark = 받은 첫 바이트) */
+static int uno_spi_chunk(uint8_t idx, uint8_t cmd, uint8_t out[32], uint8_t *mark)
+{
+    uint8_t b[35];
+    spi2_select(1);
+    delay_us(80);
+    for (unsigned i = 0; i < sizeof b; i++) {
+        b[i] = spi2_xfer(i == 0 ? (uint8_t)(0x80u | idx) : i == 1 ? cmd : 0x00u);
+        delay_us(60); /* Uno ISR이 다음 바이트를 SPDR에 넣을 시간 */
+    }
+    spi2_select(0);
+    *mark = b[0];
+    uint8_t sum = 0;
+    for (unsigned i = 1; i < 34; i++) sum = (uint8_t)(sum + b[i]);
+    if ((b[0] == 0x5A || b[0] == 0x5B) && (b[1] & 0x0Fu) == idx && sum == b[34]) {
+        if (out) memcpy(out, &b[2], 32);
+        return 0;
+    }
+    return -1;
+}
+
+/* Uno 찾기: I2C 상태가 있으면 I2C+SPI, 없으면 SPI 조각 0이 읽히는지로 (I2C 선 없이 SPI만 연결) */
+static void uno_probe(void)
+{
+    uint8_t st[4], mark = 0;
+    uno_i2c = (uno_status(st) == 0);
+    if (uno_i2c) {
+        uno_ok = 1;
+        uno_scan = (st[1] & 0x80u) ? 1u : 0u;
+        return;
+    }
+    uno_ok = 0;
+    for (int k = 0; k < 3 && !uno_ok; k++) {
+        if (uno_spi_chunk(0, 0, NULL, &mark) == 0) uno_ok = 1;
+        else vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    uno_scan = uno_ok && mark == 0x5B;
+}
+
+/* PC 스캔 요청을 Uno에 전달 (0 정지, 1 1회, 2 연속): I2C 05 a, I2C가 없으면 SPI MOSI 0x40|a */
 static void uno_forward_scan_req(void)
 {
     uint8_t r = scan_req;
     if (r == SCAN_REQ_NONE) return;
     scan_req = SCAN_REQ_NONE;
     static const char *const nm[3] = {"stop", "once", "loop"};
-    if (!uno_ok) { /* 부팅 때 Uno가 없었어도 지금 다시 확인 */
-        uint8_t st[4];
-        if (uno_status(st) == 0) {
-            uno_ok = 1;
-            uno_scan = (st[1] & 0x80u) ? 1u : 0u;
-        }
+    if (!uno_ok) uno_probe(); /* 부팅 때 Uno가 없었어도 지금 다시 확인 */
+    if (!uno_ok) {
+        logln("scan: Uno not answering (SPI/I2C), '%s' dropped", nm[r]);
+    } else if (uno_i2c) {
+        if (uno_cmd(0x05, r) == 0) logln("scan: %s -> Uno (I2C)", nm[r]);
+        else logln("scan: I2C write failed (%s)", nm[r]);
+    } else {
+        uint8_t mark;
+        uno_spi_chunk(0, (uint8_t)(0x40u | r), NULL, &mark); /* 명령은 MOSI 둘째 바이트에서 바로 적용 */
+        logln("scan: %s -> Uno (SPI)", nm[r]);
     }
-    if (!uno_ok) logln("scan: Uno not connected, '%s' dropped", nm[r]);
-    else if (uno_cmd(0x05, r) == 0) logln("scan: %s -> Uno", nm[r]);
-    else logln("scan: I2C write failed (%s)", nm[r]);
 }
 
-/* Uno 응답 35 B: 0x5A | (img<<4|idx) | 데이터 32 | 합계(바이트 1..33)
- * 0x5A가 아니면 Uno가 아직 조각을 준비 중, 번호가 다르면 SEEK로 다시 맞춘다. */
+/* Uno 응답 35 B: 0x5A/0x5B | (img<<4|idx) | 데이터 32 | 합계(바이트 1..33)
+ * 스캐너 Uno는 MOSI로 요청한 행을 바로 보낸다. 그림 Uno는 번호가 다르면 I2C SEEK로 다시 맞춘다. */
 static int uno_read_chunk(uint8_t idx, uint8_t out[32])
 {
     for (int attempt = 0; attempt < 6; attempt++) {
-        uint8_t b[35];
-        spi2_select(1);
-        delay_us(80);
-        for (unsigned i = 0; i < sizeof b; i++) {
-            b[i] = spi2_xfer(0x00);
-            delay_us(60); /* Uno ISR이 다음 바이트를 SPDR에 넣을 시간 */
-        }
-        spi2_select(0);
-        uint8_t sum = 0;
-        for (unsigned i = 1; i < 34; i++) sum = (uint8_t)(sum + b[i]);
-        if (b[0] == 0x5A && (b[1] & 0x0Fu) == idx && sum == b[34]) {
-            memcpy(out, &b[2], 32);
-            return 0;
-        }
+        uint8_t mark;
+        if (uno_spi_chunk(idx, 0, out, &mark) == 0) return 0;
         xSemaphoreTake(lockStats, portMAX_DELAY);
         stats.spi_retry++;
         xSemaphoreGive(lockStats);
-        if (b[0] == 0x5A || attempt >= 2) uno_cmd(0x04, idx); /* SEEK: 순서 어긋남/손상 복구 */
+        if (uno_i2c && (mark == 0x5A || attempt >= 2)) uno_cmd(0x04, idx); /* SEEK: 순서 어긋남/손상 복구 */
         vTaskDelay(pdMS_TO_TICKS(8 + attempt * 8)); /* Uno 태스크가 조각을 준비할 시간 (틱 ≈ 15 ms) */
     }
     xSemaphoreTake(lockStats, portMAX_DELAY);
@@ -584,10 +615,10 @@ static void task_src(void *arg)
         link_state = 0;
         xEventGroupClearBits(evLink, LNK_ZYBO_OK | LNK_UNO_OK | LNK_LOST);
         uint8_t st[4];
-        uno_ok = (uno_status(st) == 0);
-        uno_scan = uno_ok && (st[1] & 0x80u);
-        if (!uno_ok) logln("src: Uno not answering on I2C -> built-in test pattern");
-        else logln("src: Uno source = %s", uno_scan ? "16x16 scan map (lifi_scan_uno)" : "pictures (lifi_uno)");
+        uno_probe();
+        if (!uno_ok) logln("src: Uno not answering (I2C and SPI) -> built-in test pattern");
+        else logln("src: Uno source = %s via %s", uno_scan ? "16x16 scan map (lifi_scan_uno)" : "pictures (lifi_uno)",
+                   uno_i2c ? "I2C+SPI" : "SPI only");
         xEventGroupSetBits(evLink, LNK_UNO_OK);
 
         uint8_t rate = (cfg_rate_override < LIFI_RATE_COUNT) ? cfg_rate_override : ui_rate;
@@ -616,7 +647,7 @@ static void task_src(void *arg)
 
             uint8_t img = 0;
             uno_forward_scan_req();
-            if (uno_ok && uno_status(st) == 0) {
+            if (uno_ok && uno_i2c && uno_status(st) == 0) {
                 uno_scan = (st[1] & 0x80u) ? 1u : 0u;
                 img = st[2] & 0x7Fu;
                 uno_cmd(0x01, img); /* SELECT → Uno가 조각 0부터 준비 */
