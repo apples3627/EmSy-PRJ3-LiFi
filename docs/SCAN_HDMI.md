@@ -48,6 +48,7 @@ Uno (서보 2 + 레이저 D8 + DM2007 A0) --SPI/I2C--> Nucleo --레이저 LiFi--
 
 | 경로 | 뷰어 실행 | 버튼이 보내는 것 |
 |---|---|---|
+| 자동 (기본) | `python3 pc/lifi_viewer.py` | USB ID로 Zybo·Nucleo·Uno 포트를 찾는다. Uno가 있으면 Uno USB 직접, 없으면 Nucleo 경유. 버튼 왼쪽에 쓰는 경로가 표시된다 |
 | Nucleo 경유 (권장, Uno USB 불필요) | `python3 pc/lifi_viewer.py --zybo <Zybo 포트> --nucleo <Nucleo 포트>` | Nucleo 콘솔 `scan once` / `scan loop` / `scan stop` → I2C `05 a` → Uno |
 | Uno USB 직접 | `python3 pc/lifi_viewer.py --zybo <Zybo 포트> --uno <Uno 포트>` | Uno 시리얼 `s` / `L` / `x` |
 

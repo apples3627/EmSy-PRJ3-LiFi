@@ -7,6 +7,7 @@
     python pc/lifi_viewer.py --zybo COM5                 # Windows
     python pc/lifi_viewer.py --zybo /dev/tty.usbserial-XXXX --nucleo /dev/tty.usbmodemYYYY
     python pc/lifi_viewer.py --replay logs/sample.log    # 보드 없이 기록 다시 보기
+    python pc/lifi_viewer.py                             # Zybo/Nucleo/Uno 포트를 USB ID 로 자동으로 찾음
     python pc/lifi_viewer.py --zybo COM5 --nucleo COM7   # 스캔 시작 버튼: Nucleo 경유 (I2C → Uno)
     python pc/lifi_viewer.py --zybo COM5 --uno COM8      # 스캔 시작 버튼: Uno USB 직접
 
@@ -84,12 +85,36 @@ def port_hint():
     return "\n".join(lines)
 
 
+UNO_VIDS = {0x2341, 0x2A03, 0x1A86, 0x10C4}  # Arduino, Arduino.org, CH340, CP210x
+NUCLEO_VID = 0x0483                         # ST-LINK VCP
+ZYBO_VID = 0x0403                           # Digilent FTDI (두 포트 중 뒤쪽이 UART)
+
+
+def find_ports():
+    """USB VID 로 보드 포트 찾기 -> {"zybo": dev, "nucleo": dev, "uno": dev} (없으면 None)."""
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return {}
+    ports = sorted(list_ports.comports(), key=lambda p: p.device)
+    pick = lambda f: [p.device for p in ports if p.vid is not None and f(p)]  # noqa: E731
+    zy = pick(lambda p: p.vid == ZYBO_VID)
+    nu = pick(lambda p: p.vid == NUCLEO_VID)
+    un = pick(lambda p: p.vid in UNO_VIDS)
+    # 맥은 cu.* / tty.* 가 둘 다 보인다: cu.* 를 쓴다
+    pref = lambda lst: ([d for d in lst if "/cu." in d] or lst)  # noqa: E731
+    zy, nu, un = pref(zy), pref(nu), pref(un)
+    return {"zybo": zy[-1] if len(zy) >= 2 else (zy[0] if zy else None),
+            "nucleo": nu[0] if nu else None, "uno": un[0] if un else None}
+
+
 class Reader(threading.Thread):
     """시리얼(또는 기록 파일) 한 줄씩 → 큐. src는 'Z'(Zybo) 또는 'N'(Nucleo)."""
 
     def __init__(self, q, src, port=None, baud=921600, replay=None):
         super().__init__(daemon=True)
         self.q, self.src, self.replay = q, src, replay
+        self.port = port
         self.ser = None
         if port:
             if serial is None:
@@ -172,7 +197,8 @@ class Viewer:
         self.map_label.pack(anchor="w")
         scanrow = ttk.Frame(left)
         scanrow.pack(fill="x", pady=(2, 4))
-        via = "Uno USB" if uno else "Nucleo" if nucleo else "포트 없음"
+        via = (f"Uno USB {os.path.basename(uno.port)}" if uno else
+               f"Nucleo {os.path.basename(nucleo.port)} → I2C" if nucleo else "포트 없음: Uno/Nucleo USB 연결 확인")
         ttk.Label(scanrow, text=f"스캔 제어 ({via})").pack(side="left")
         for label, kind in [("1회", "once"), ("연속", "loop"), ("정지", "stop")]:
             ttk.Button(scanrow, text=label, command=lambda k=kind: self.scan_ctl(k)).pack(side="left", padx=1)
@@ -618,17 +644,39 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--zybo", help="Zybo USB-UART 포트 (J14 micro-USB)")
     ap.add_argument("--zybo-baud", type=int, default=921600)
-    ap.add_argument("--nucleo", help="Nucleo ST-LINK VCP 포트 (선택)")
-    ap.add_argument("--uno", help="Uno USB 포트 (선택, 스캔 버튼을 Uno 에 직접 보냄)")
+    ap.add_argument("--nucleo", help="Nucleo ST-LINK VCP 포트 (기본: 자동으로 찾음)")
+    ap.add_argument("--uno", help="Uno USB 포트 (기본: 자동으로 찾음, 스캔 버튼을 Uno 에 직접 보냄)")
+    ap.add_argument("--no-auto", action="store_true", help="Uno/Nucleo 포트를 자동으로 찾지 않음")
     ap.add_argument("--replay", help="session_*.log 또는 Zybo 출력 기록 파일")
     ap.add_argument("--logdir", default=os.path.join(HERE, "logs"))
     a = ap.parse_args()
+    found = {} if a.no_auto else find_ports()
     if not (a.zybo or a.replay):
-        ap.error("--zybo PORT 또는 --replay FILE 이 필요하다")
+        a.zybo = found.get("zybo")
+        if not a.zybo:
+            ap.error("--zybo PORT 또는 --replay FILE 이 필요하다 (Zybo 포트를 자동으로 못 찾음)\n" + port_hint())
+        print(f"Zybo 포트 자동 선택: {a.zybo}")
     q = queue.Queue()
     zybo = Reader(q, "Z", a.zybo, a.zybo_baud, replay=a.replay)
-    nucleo = Reader(q, "N", a.nucleo, 115200) if a.nucleo else None
-    uno = Reader(q, "U", a.uno, 115200) if a.uno else None
+
+    def opt(src, port, auto_key):
+        """선택 포트 열기. 자동으로 찾은 포트는 못 열어도 (다른 프로그램이 사용 중 등) 뷰어는 계속 뜬다."""
+        auto = not port and not a.replay
+        port = port or (found.get(auto_key) if auto else None)
+        if not port:
+            return None
+        try:
+            r = Reader(q, src, port, 115200)
+        except SystemExit as e:
+            if not auto:
+                raise
+            print(f"{auto_key} 포트 {port} 를 열 수 없어 건너뜀: {str(e).splitlines()[0]}")
+            return None
+        print(f"{auto_key} 포트{' 자동' if auto else ''}: {port}")
+        return r
+
+    nucleo = opt("N", a.nucleo, "nucleo")
+    uno = opt("U", a.uno, "uno")
     root = tk.Tk()
     Viewer(root, zybo, nucleo, a.logdir, uno)
     zybo.start()
