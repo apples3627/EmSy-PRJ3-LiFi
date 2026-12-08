@@ -45,7 +45,6 @@ import sys  # noqa: E402
 sys.path.insert(0, HERE)
 import depth_calib  # noqa: E402
 import lifi_scan  # noqa: E402
-import scan_roi  # noqa: E402
 
 
 def parse_stats(line):
@@ -152,6 +151,30 @@ class Reader(threading.Thread):
                 self.q.put((self.src, raw.decode("ascii", "replace").strip()))
 
 
+def bilinear_rows(cells, size, grid=16):
+    """grid x grid 칸 색 (r, g, b) -> size x size 이중 선형 보간 (Tk PhotoImage.put 행 문자열)."""
+    step = grid / size
+    rows = []
+    for py in range(size):
+        fy = min(max((py + 0.5) * step - 0.5, 0.0), grid - 1.0)
+        y0 = int(fy)
+        y1 = min(y0 + 1, grid - 1)
+        ty = fy - y0
+        row = []
+        for px in range(size):
+            fx = min(max((px + 0.5) * step - 0.5, 0.0), grid - 1.0)
+            x0 = int(fx)
+            x1 = min(x0 + 1, grid - 1)
+            tx = fx - x0
+            c00, c01, c10, c11 = (cells[y0 * grid + x0], cells[y0 * grid + x1],
+                                  cells[y1 * grid + x0], cells[y1 * grid + x1])
+            row.append("#%02x%02x%02x" % tuple(
+                int((c00[k] * (1 - tx) + c01[k] * tx) * (1 - ty) + (c10[k] * (1 - tx) + c11[k] * tx) * ty)
+                for k in range(3)))
+        rows.append("{" + " ".join(row) + "}")
+    return rows
+
+
 class Viewer:
     GRAPH_KEYS = [("Bps", "#1f77b4", "B/s"), ("fer_ppm", "#d62728", "FER ppm"), ("cpu", "#2ca02c", "CPU %"),
                   ("thr", "#ff7f0e", "thr(빛 평균)"), ("amp", "#9467bd", "amp(깜빡임)")]
@@ -199,8 +222,8 @@ class Viewer:
         viewrow = ttk.Frame(left)
         viewrow.pack(anchor="w")
         ttk.Label(viewrow, text="표시").pack(side="left")
-        self.map_view = tk.StringVar(value="roi")
-        for label, val in [("ROI 강조 (가운데 빨강, 주변 바닥)", "roi"), ("원본 ADC 격자·값", "grid")]:
+        self.map_view = tk.StringVar(value="smooth")
+        for label, val in [("측정값 부드럽게", "smooth"), ("측정값 격자·숫자", "grid")]:
             ttk.Radiobutton(viewrow, text=label, value=val, variable=self.map_view,
                             command=self.draw_map).pack(side="left", padx=2)
         self.map_vals = None
@@ -252,11 +275,6 @@ class Viewer:
         lt.pack(fill="x", pady=(4, 0))
         ttk.Label(lt, text="광통신 링크").pack(side="left")
         ttk.Button(lt, text="연결 점검 (UART·SPI)", command=lambda: self.send("linktest")).pack(side="right")
-        ai_row = ttk.Frame(left)
-        ai_row.pack(fill="x")
-        ttk.Label(ai_row, text="AI 출력").pack(side="left")
-        ttk.Button(ai_row, text="car 고정", command=lambda: self.send("ai car")).pack(side="left", padx=1)
-        ttk.Button(ai_row, text="모델 결과", command=lambda: self.send("ai auto")).pack(side="left", padx=1)
         self.linktest_label = ttk.Label(left, text="연결 점검: 아직 안 함", justify="left",
                                         font=("TkDefaultFont", 10), foreground="#555555")
         self.linktest_label.pack(anchor="w")
@@ -466,12 +484,7 @@ class Viewer:
             return
         name = p[4]
         probs = []
-        cnn = None
         for tok in p[6:]:
-            if tok.startswith("cnn="):  # 출력 고정일 때 실제 CNN 결과 (이름:확률)
-                n_, _, v_ = tok[4:].partition(":")
-                cnn = (n_, v_)
-                continue
             if "=" in tok:
                 n, v = tok.rsplit("=", 1)
                 try:
@@ -484,10 +497,7 @@ class Viewer:
             probs = []
         else:
             self.ai_class.config(text=name, bg=CLASS_COLORS[cls % len(CLASS_COLORS)])
-            info = f"확률 {conf} %   추론 {us} µs   지도 tag {tag}   {time.strftime('%H:%M:%S')}"
-            if cnn:
-                info = f"출력 고정 (CNN 결과 {cnn[0]} {cnn[1]} %)   추론 {us} µs   tag {tag}"
-            self.ai_info.config(text=info)
+            self.ai_info.config(text=f"확률 {conf} %   추론 {us} µs   지도 tag {tag}   {time.strftime('%H:%M:%S')}")
         self.draw_probs(probs or ([(name, conf)] if cls >= 0 else []))
         self.hist.insert(0, f"{time.strftime('%H:%M:%S')}  tag {tag:>2}  {name:<10} {conf:3d} %  {us} us")
         if self.hist.size() > 50:
@@ -498,22 +508,25 @@ class Viewer:
         self.append(f"AI: tag {tag} -> {name} {conf} % ({us} us)")
 
     def draw_map(self):
-        """마지막 G 지도를 그림: ROI 강조(부드러운 보간, Zybo HDMI 와 같은 색) 또는 원본 ADC 격자·값."""
+        """마지막 G 지도를 그림. 색 = 측정 ADC 의 최솟값~최댓값 (Zybo HDMI 와 같은 색 지도), 회색 = 안 잰 칸.
+        "부드럽게"는 칸 색 사이를 이중 선형 보간만 한다 (값을 바꾸거나 더하지 않음)."""
         vals = self.map_vals
         if vals is None:
             return
         c = self.canvas
         c.delete("scan")
-        if self.map_view.get() == "roi":
-            n = MAP_PX // 4  # 보간 해상도, 4배 확대해서 표시
-            ph = tk.PhotoImage(width=n, height=n)
-            ph.put(" ".join(scan_roi.smooth_rows([v if v <= 1023 else None for v in vals], n)), to=(0, 0))
-            self.map_photo = ph.zoom(4)
-            c.create_image(0, 0, anchor="nw", image=self.map_photo, tags="scan")
-            return
         ok = [v for v in vals if v <= 1023]
         lo, hi = (min(ok), max(ok)) if ok else (0, 1)
         span = (hi - lo) or 1
+        if self.map_view.get() == "smooth":
+            n = MAP_PX // 4  # 보간 해상도, 4배 확대해서 표시
+            cells = [(85, 85, 85) if v > 1023 else
+                     tuple(int(lifi_scan._color((v - lo) / span)[k:k + 2], 16) for k in (1, 3, 5)) for v in vals]
+            ph = tk.PhotoImage(width=n, height=n)
+            ph.put(" ".join(bilinear_rows(cells, n)), to=(0, 0))
+            self.map_photo = ph.zoom(4)
+            c.create_image(0, 0, anchor="nw", image=self.map_photo, tags="scan")
+            return
         cs = CELL
         for i, v in enumerate(vals):
             y, x = divmod(i, 16)

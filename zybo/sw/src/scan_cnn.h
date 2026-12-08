@@ -2,7 +2,7 @@
  * scan_cnn.h — 16x16 스캔 지도 분류 CNN (PS 추론, float)
  *
  * 구조 (pc/scan_ml/train_cnn.py 의 TinyScanCNN 과 같다)
- *   입력 [1,16,16] = ADC / 1023, 또는 (SCAN_CNN_INPUT_ROI) qqq.py ROI Highlight 표시값 / 1023
+ *   입력 [1,16,16] = 측정한 ADC / 1023 (raw ADC 로 학습한 모델만 쓴다)
  *   Conv 1->8 3x3 pad1 → ReLU → MaxPool2 → [8,8,8]
  *   Conv 8->16 3x3 pad1 → ReLU → MaxPool2 → [16,4,4]
  *   Flatten (c*16 + y*4 + x) → Linear 256 -> classes
@@ -27,13 +27,10 @@ typedef struct {
 int scan_cnn_run(const uint16_t map[16][16], scan_result_t *r);
 const char *scan_cnn_class_name(int cls);
 int scan_cnn_trained(void);
-int scan_cnn_input_roi(void); /* 1: ROI Highlight 전처리 후 추론 */
 
 /* 0..1 → RGB444 (검정-파랑-초록-노랑, 뷰어와 같은 색) */
 uint16_t scan_color444(float t);
-/* 지도 → 화면 칸 색 RGB444 [256]. 가중치가 ROI 입력이면 qqq.py "ROI Highlight" 와 같은 색
- * (윤곽 안 = 600..1023 → 주황~빨강, 밖 = 바닥 0..300 → 남색~청록, 경계 halo 로 부드럽게), 아니면 최솟값~최댓값.
- * 0xFFFF(안 잰 칸) = 회색 0x333 */
+/* 지도 → 화면 칸 색 RGB444 [256]: 측정값의 최솟값~최댓값을 색 지도로 (뷰어와 같은 색). 0xFFFF(안 잰 칸) = 회색 0x333 */
 void scan_display_444(const uint16_t map[16][16], uint16_t out[256]);
 /* 클래스 → 화면 상자 색 RGB888 */
 uint32_t scan_class_rgb(int cls);

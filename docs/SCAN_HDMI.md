@@ -66,20 +66,9 @@ PC 뷰어 --USB-UART--> Zybo PS 콘솔 "scan once|loop|stop"
 
 ## 4. AI 가중치 (학습 → 업로드)
 
-### 4.1 받은 가중치 적용 (`~/Desktop/weight`, 2026-12-08)
+### 4.1 이전 가중치를 뺀 이유 (2026-12-09)
 
-`register_freertos/qqq.py` + `scan_ml/train_cnn.py --input-kind display`로 만든 `model_int8.onnx`(QDQ int8)와 `metadata.json`을 적용했다.
-
-| 항목 | 내용 |
-|---|---|
-| 명령 | `python3 pc/scan_ml/export_weights.py ~/Desktop/weight --check` |
-| 변환 | int8 가중치 → `(q - zp) × scale` float (채널별 scale). PS는 float로 계산 |
-| 클래스 | 0 `car`, 1 `empty` |
-| 입력 | `ROI Highlight · synthetic background` 표시값 / 1023. Zybo도 같은 전처리를 한다: 윤곽(탱크 모양 20점) 안은 5~95 백분위로 600~1023에 다시 맞추고, 밖은 고정 시드 난수 배경(0~300)과 경계 깃털 |
-| 확인 | C 추론 = numpy 계산 (로짓 차이 4×10⁻⁷), onnxruntime int8과 분류 같음 (로짓 차이 0.015 이내, 활성값 양자화 때문) |
-| 주의 | 학습 데이터가 클래스당 1장이라 모델이 거의 학습되지 않았다. 받은 표시값 6장(car 3, empty 3)을 onnxruntime으로 넣으면 **모두 `empty`**(로짓 차이 0.1 정도, 확률 약 53 %)로 나온다. metadata의 시험 정확도도 50 %이다. 보드에서도 항상 `empty`가 나올 것으로 예상하며, 라벨당 수십 장을 모아 다시 학습해야 의미 있는 분류가 된다 |
-
-다시 학습한 뒤에도 같은 명령으로 넣는다 (폴더에 `model_fp32.pt`, `model_fp32.onnx`, `model_int8.onnx` 중 하나 + `metadata.json`).
+`~/Desktop/weight/model_int8.onnx`는 측정 ADC가 아니라 `qqq.py`의 "ROI Highlight" 표시값으로 학습된 모델이었다. 이 표시값은 고정된 탱크 윤곽 안을 600~1023으로 다시 맞추고, 밖은 0~300 난수 배경으로 채운다. 그래서 측정값과 상관없이 가운데가 높고 주변이 낮게 나온다. 학습 데이터도 클래스당 1장이었고, 받은 6장 모두 `empty`로 분류되었다. 이 모델을 쓰려면 실제 스캔에도 같은 합성 전처리를 해야 하므로 Zybo에서 뺐다. 지금 `scan_cnn_weights.h`는 "가중치 없음" 상태이고, Zybo는 `K tag -1 0 untrained`를 보낸다. 지도 전송·표시는 그대로 동작한다. `export_weights.py`는 표시값으로 학습한 모델을 거부한다.
 
 ### 4.2 직접 학습
 
@@ -100,7 +89,6 @@ PC 뷰어 --USB-UART--> Zybo PS 콘솔 "scan once|loop|stop"
 | `K` | `K tag cls 확률% 이름 추론µs [이름=확률% ...]` | CNN 결과. `cls = -1`은 가중치 없음. 뒤 항목은 클래스별 확률 (예: `car=47 empty=53`) |
 | `hdmi on` / `off` / `bar` | 뷰어 입력창 | HDMI 켬 / 검정 / 색 막대 시험 화면 (모니터 연결 확인용) |
 | `linktest` | Zybo 콘솔 (뷰어 "연결 점검" 버튼), Nucleo 콘솔도 됨 | Zybo → Nucleo PING(0x27, UART) → Nucleo가 PONG(0x32)과 Uno SPI 16조각 읽기 결과(0x33)를 보냄. 로그: `linktest: UART Zybo<->Nucleo OK (… ms)`, `linktest: SPI Nucleo<->Uno OK: 16/16 chunks ok, scanner Uno (0x5B)`. 2초 안에 PONG이 없으면 `UART FAIL` |
-| `ai car` / `ai auto` | Zybo 콘솔 (뷰어 "car 고정" / "모델 결과") | AI 출력 고정. **기본은 `car` 고정**(현재 가중치는 항상 empty로 나와, 시연 구성에 맞춰 출력만 고정). 고정 중에도 `K` 줄 끝 `cnn=이름:확률`로 실제 CNN 결과를 보내고, 뷰어는 "출력 고정 (CNN 결과 …)"으로 함께 표시한다 |
 | `range A0 A1 B0 B1` | Zybo 콘솔 (뷰어 "스캔 범위" 칸), Nucleo 콘솔도 됨 | 1회·연속 스캔 범위(도). D5는 A0→A1, D6은 B0→B1을 16칸으로 나눈다(기본 0~180). Zybo `LINK_RANGE_A0..B1`(0x28~0x2B) → Nucleo → SPI MOSI `0x49, A0, A1, B0, B1` → Uno. 다음 스캔부터 적용, Uno를 껐다 켜면 0~180으로 돌아간다 |
 | `servo A B` | Zybo 콘솔 (뷰어 서보 각도 슬라이더), Nucleo 콘솔도 됨 | Uno D5·D6 각도(0~180도 → 500~2500 µs). Zybo `LINK_SERVO_A/B`(0x25/0x26) → Nucleo → SPI MOSI `0x48, A, B` → Uno. 스캔 중이면 스캔이 끝난 뒤 적용 |
 | `scan once` / `loop` / `stop` | Zybo 콘솔 (뷰어 스캔 버튼), Nucleo 콘솔도 됨 | Uno에 스캔 1회 / 연속 / 정지 요청 (Zybo → Nucleo `LINK_SCAN_CMD` → I2C `05 a`) |
@@ -118,10 +106,10 @@ Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 
 
 추론은 HDMI와 상관없이 Zybo ScanAI 태스크가 지도 완성 때마다 하고, 결과(`K` 줄)는 항상 PC로 보낸다. HDMI 모니터가 없거나 HDMI가 없는 비트스트림이어도 PC 뷰어에는 결과가 나온다. 예전 그림(64×64 비트맵) 비교 화면은 없앴다. 스캐너가 아닌 Uno가 그림을 보내면 지도 아래에 안내 문구만 나온다.
 
-### 6.1 지도 합치기와 ROI 강조 표시
+### 6.1 지도 합치기와 표시
 
 - **합치기 (Zybo):** 스캔 지도는 그림(tag)이 바뀌어도 지우지 않는다. 새로 받은 칸 중 잰 값(≠FFFF)만 덮어쓰고, 광통신에서 빠진 행이나 아직 안 잰 칸은 이전 값을 유지한다. 그래서 몇 장에 걸쳐 256칸이 채워진다. 256칸이 다 차고 마지막 추론 뒤로 바뀐 칸이 있으면 추론한다(`scan: map 256/256 -> inference`). PC의 `scan once`/`loop` 때만 지도를 비운다.
-- **ROI 강조 (뷰어 기본, HDMI):** `qqq.py`의 "ROI Highlight"와 같은 계산이다(`pc/scan_roi.py`, `scan_cnn.c scan_display_444`). 탱크 윤곽 안은 백분위 5~95 %를 600~1023으로 다시 맞춰 주황~빨강으로 보이고, 밖은 바닥(0~300, Zybo와 같은 고정 난수) 남색~청록으로 보인다. 경계는 halo/core 가중치로 이어진다. 뷰어는 칸 색을 이중 선형 보간해 부드럽게 그리고, HDMI는 같은 색을 16×16 칸으로 그린다. "원본 ADC 격자·값"을 고르면 이전처럼 칸마다 값을 표시한다.
+- **표시 (뷰어, HDMI):** 측정한 ADC의 최솟값~최댓값을 검정-파랑-초록-노랑 색 지도로 그린다. 값을 바꾸거나 더하지 않는다. 뷰어의 "측정값 부드럽게"는 칸 색 사이를 이중 선형 보간만 하고, "측정값 격자·숫자"는 칸마다 ADC 값을 쓴다. HDMI는 같은 색을 16×16 칸으로 그린다.
 - **서보 각도 (Uno):** PC 각도 명령은 한 번에 뛰지 않고 약 1.8도씩(180도에 약 1.5초) 옮긴다. 두 서보가 크게 한꺼번에 움직일 때 생기는 전류 급증으로 5 V가 흔들리는 것을 줄인다.
 
 ## 7. HDMI 화면 (640×480, 60 Hz)
@@ -161,7 +149,7 @@ Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 
 | TMDS 인코더 | iverilog, 무작위 2만 개 → 복호 | 복호 오류 0, 누적 불균형 ±8 이내 |
 | HDMI 블록 레지스터·타이밍 | iverilog (`-DSIM`) | ID·쓰기·읽기 정상, 1프레임 = 800×525 |
 | CNN C 추론 | `export_weights.py --check`, 무작위 모델 | PyTorch 대비 로짓 차이 4×10⁻⁷ |
-| 받은 int8 가중치 + ROI 전처리 | `export_weights.py ~/Desktop/weight --check` | C = numpy (3.7×10⁻⁷), onnxruntime과 분류 일치 |
+| raw ADC 모델 변환 | `export_weights.py <무작위 raw 모델> --check` | C = numpy (1×10⁻⁶ 이내). 표시값 학습 모델은 거부 |
 | 스캔 제어 (보드) | Zybo 콘솔 `scan once` → Nucleo → SPI → Uno | Uno가 180×180도 스캔 시작, `scan stop`으로 중단 확인 (I2C 선 없이) |
 | 뷰어 | 가짜 `G`/`K`/HDMI 로그를 `--replay` | 지도·진행 막대, 추론 상자·확률 막대·최근 목록, HDMI 상태 표시, `zscan_*.csv`·`ai_*.csv` 저장 |
 | **미검증** | Vivado 합성·배치, 실제 모니터 출력, 보드 3개 연동 | 보드에서 확인 필요 |

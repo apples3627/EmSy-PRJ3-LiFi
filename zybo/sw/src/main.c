@@ -136,9 +136,6 @@ static volatile uint8_t g_hdmi_ok; /* ID 확인됨 */
 /* 연결 점검 (linktest): PING 보낸 시각, 답 기다리는 중이면 1 */
 static volatile uint8_t g_ping_id, g_ping_wait;
 static XTime g_ping_t0;
-/* AI 출력 고정: -1 = 모델 결과 그대로, 0.. = 이 클래스로 고정 (기본: "car", 시연용 설정).
- * 고정해도 K 줄 끝에 cnn=이름:확률 로 실제 CNN 결과를 같이 보낸다. */
-static volatile int g_ai_fix = -2; /* -2: 부팅 때 "car" 를 찾아 정함 */
 
 /* 통계 (단일 작성자 원칙, 읽기는 Logger) */
 typedef struct {
@@ -637,7 +634,7 @@ static void task_display(void *arg)
             memcpy(gline + k, nd, 4);
             con_write(gline);
             xSemaphoreGive(mtxConsole);
-            if (g_hdmi_ok) { /* HDMI: ROI 강조 색 (가운데 빨강, 주변 바닥, 경계 부드럽게), 안 잰 칸은 회색 */
+            if (g_hdmi_ok) { /* HDMI: 받은 ADC 값을 최솟값~최댓값 색 지도로, 안 잰 칸은 회색 */
                 static uint16_t m16[16][16], c444[256];
                 for (unsigned i = 0; i < 256; i++) m16[i / 16][i % 16] = (uint16_t)(rows[2 * i] | (rows[2 * i + 1] << 8));
                 scan_display_444(m16, c444);
@@ -727,22 +724,12 @@ static void task_scanai(void *arg)
         scan_cnn_run(map, &r);
         XTime_GetTime(&t1);
         unsigned us = (unsigned)((t1 - t0) / (COUNTS_PER_SECOND / 1000000U));
-        int cnn_cls = r.cls;
-        unsigned cnn_conf = r.conf_pct;
-        int fix = g_ai_fix;
-        if (fix >= 0 && r.cls >= 0 && fix < r.n_classes) { /* 출력 고정 (ai CLASS): 표시 결과만 바꾼다 */
-            r.cls = fix;
-            r.conf_pct = 100u;
-            for (int k = 0; k < r.n_classes; k++) r.prob_pct[k] = (k == fix) ? 100u : 0u;
-        }
         if (xSemaphoreTake(mtxConsole, pdMS_TO_TICKS(50)) == pdTRUE) {
-            /* K tag cls conf% name us [name=prob% ...] [cnn=name:prob]  (cnn= 은 출력 고정일 때 실제 CNN 결과) */
+            /* K tag cls conf% name us [name=prob% ...]  (CNN 결과 그대로, 뒤 항목은 클래스별 확률) */
             char b[200];
             int n = snprintf(b, sizeof b, "K %d %d %u %s %u", tag, r.cls, r.conf_pct, scan_cnn_class_name(r.cls), us);
             for (int k = 0; r.cls >= 0 && k < r.n_classes && n < (int)sizeof b - 24; k++)
                 n += snprintf(b + n, sizeof b - (size_t)n, " %s=%u", scan_cnn_class_name(k), r.prob_pct[k]);
-            if (fix >= 0 && cnn_cls >= 0 && n < (int)sizeof b - 32)
-                n += snprintf(b + n, sizeof b - (size_t)n, " cnn=%s:%u", scan_cnn_class_name(cnn_cls), cnn_conf);
             snprintf(b + n, sizeof b - (size_t)n, "\r\n");
             con_write(b);
             xSemaphoreGive(mtxConsole);
@@ -915,7 +902,7 @@ static void help(void)
     con_printf("L           laser data|on|off|HZ  (Nucleo laser test: steady or blink 1..253 Hz)\r\n");
     con_printf("L           hdmi on|off|bar  (HDMI 640x480: scan map / picture / class)\r\n");
     con_printf("L           scan once|loop|stop  servo A B (deg 0..180, D5 D6)  (Uno scanner via Nucleo)\r\n");
-    con_printf("L           linktest (UART Zybo-Nucleo + SPI Nucleo-Uno)  ai auto|CLASS (fix AI output)\r\n");
+    con_printf("L           linktest (UART Zybo-Nucleo + SPI Nucleo-Uno)\r\n");
     con_printf("L           range A0 A1 B0 B1  (scan range deg: D5 start end, D6 start end)\r\n");
 }
 
@@ -1020,36 +1007,6 @@ static void do_command(char *line)
         m.arg = g_ping_id;
         xQueueSend(qAck, &m, 0);
         log_msg("linktest: PING id %u -> Nucleo (UART)", g_ping_id);
-    } else if (!strcmp(cmd, "ai") && n >= 2) {
-        if (!strcmp(a1, "auto")) {
-            g_ai_fix = -1;
-            log_msg("ai: output = CNN result");
-        } else {
-            int k = -1;
-            for (int i = 0; i < SCAN_CNN_MAX_CLASSES && k < 0; i++) {
-                if (strcmp(scan_cnn_class_name(i), "untrained") && !strcmp(scan_cnn_class_name(i), a1)) k = i;
-            }
-            if (k < 0) log_msg("ai: auto | fix CLASS (unknown class %s)", a1);
-            else {
-                g_ai_fix = k;
-                log_msg("ai: output fixed to %s (CNN result still sent as cnn=)", a1);
-            }
-        }
-    } else if (!strcmp(cmd, "range")) {
-        /* 스캔 범위: range A0 A1 B0 B1 (도, D5 시작 끝, D6 시작 끝) -> Nucleo -> SPI -> Uno */
-        int r4[4];
-        if (sscanf(line, "%*s %d %d %d %d", &r4[0], &r4[1], &r4[2], &r4[3]) != 4) {
-            log_msg("range: A0 A1 B0 B1 (deg 0..180, D5 start end, D6 start end)");
-        } else {
-            static const uint8_t ty[4] = {LINK_RANGE_A0, LINK_RANGE_A1, LINK_RANGE_B0, LINK_RANGE_B1};
-            for (int i = 0; i < 4; i++) {
-                r4[i] = r4[i] < 0 ? 0 : r4[i] > 180 ? 180 : r4[i];
-                m.type = ty[i];
-                m.arg = (uint8_t)r4[i];
-                xQueueSend(qAck, &m, 0);
-            }
-            log_msg("range D5 %d..%d deg, D6 %d..%d deg -> Nucleo -> Uno (next scan)", r4[0], r4[1], r4[2], r4[3]);
-        }
     } else if (!strcmp(cmd, "servo") && n >= 3) {
         /* PC 각도 슬라이더: servo A B (도, 0..180) -> Nucleo -> SPI -> Uno D5/D6 */
         int sa = v1 < 0 ? 0 : v1 > 180 ? 180 : v1, sb = v2 < 0 ? 0 : v2 > 180 ? 180 : v2;
@@ -1155,14 +1112,8 @@ static void task_init(void *arg)
     } else {
         con_printf("L HDMI out: not in this bitstream\r\n");
     }
-    con_printf("L scan CNN: %s%s\r\n", scan_cnn_trained() ? "trained weights loaded" : "no weights yet (scan_cnn_weights.h)",
-               scan_cnn_input_roi() ? ", input = ROI Highlight display" : "");
-    if (g_ai_fix == -2) {
-        g_ai_fix = -1;
-        for (int i = 0; i < SCAN_CNN_MAX_CLASSES; i++)
-            if (!strcmp(scan_cnn_class_name(i), "car")) g_ai_fix = i;
-        if (g_ai_fix >= 0) con_printf("L ai: output fixed to car (command: ai auto = CNN result)\r\n");
-    }
+    con_printf("L scan CNN: %s\r\n", scan_cnn_trained() ? "trained weights loaded (input = raw ADC / 1023)"
+                                                          : "no weights yet (scan_cnn_weights.h) -> K lines report untrained");
 
     /* UART Lite FIFO 초기화 + 인터럽트 */
     Xil_Out32(LIFI_UARTLITE_BASE + UL_CTRL, UL_CTRL_RST_TX | UL_CTRL_RST_RX | UL_CTRL_INTR_EN);
