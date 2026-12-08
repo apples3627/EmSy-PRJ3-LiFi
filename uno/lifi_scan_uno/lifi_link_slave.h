@@ -6,6 +6,7 @@
 //                    chunk index = scan row 0..15, 16 chunks = 256 cells = 512 B
 //   I2C read  4 B  : 0xC3, 0x81 (bit7 = scan-map source), scan_seq & 0x7F, current row
 //   I2C write 2 B  : 0x01 SELECT (row 0) / 0x04 SEEK row
+//                    0x05 SCAN arg: 0 stop, 1 one scan, 2 continuous (PC viewer -> Nucleo "scan ..." -> here)
 // A cell that is not measured yet in the current scan is 0xFFFF (Zybo shows it gray).
 //
 // Bytes are produced one at a time inside the SPI interrupt (about 2 us each), so the servo
@@ -25,6 +26,7 @@ static volatile uint8_t linkSum;
 static volatile uint16_t linkLatch;
 static volatile uint16_t linkChunks, linkShort, linkI2c;
 static volatile uint16_t (*linkMap)[16];  // scanMap owned by the sketch
+static volatile uint8_t linkScanReq = 0xFF;  // 0xFF none, else 0x05 argument (read by the scan task)
 
 static uint8_t linkByte(uint8_t p) {
     if (p == 1) return (uint8_t)((linkSeq << 4) | (linkRow & 0x0F));
@@ -88,6 +90,7 @@ ISR(TWI_vect) {
         if (i2cRxN >= 2) {
             if (i2cRx[0] == 0x01) linkRestart(0);          // SELECT: start of map
             else if (i2cRx[0] == 0x04) linkRestart(i2cRx[1]);  // SEEK row
+            else if (i2cRx[0] == 0x05 && i2cRx[1] <= 2) linkScanReq = i2cRx[1];  // SCAN request
         }
         i2cRxN = 0;
         break;
@@ -127,6 +130,16 @@ static void linkSlaveInit(volatile uint16_t (*map)[16]) {
         TWAR = (LINK_I2C_ADDR << 1);
         TWCR = LINK_TWCR_ACK;
     }
+}
+
+// Take the pending scan request from the Nucleo (0xFF = none).
+static uint8_t linkTakeScanReq() {
+    uint8_t r;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        r = linkScanReq;
+        linkScanReq = 0xFF;
+    }
+    return r;
 }
 
 // New scan: bump the sequence number (Zybo starts a new map) and mark all cells unmeasured.

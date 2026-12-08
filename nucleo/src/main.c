@@ -95,6 +95,9 @@ static volatile uint8_t arq_on = 1;
 static volatile uint8_t midload_on;
 static volatile uint8_t uno_scan; /* 1: Uno가 스캐너(lifi_scan_uno) → 페이로드 = 16x16 스캔 지도 */
 static volatile uint8_t uno_ok, link_state; /* 0 수립 중, 1 송신 중, 2 휴지 */
+/* PC "scan once|loop|stop" → Ui가 기록, Source 태스크가 I2C(0x05)로 Uno에 전달 (I2C는 Source만 쓴다) */
+#define SCAN_REQ_NONE 0xFFu
+static volatile uint8_t scan_req = SCAN_REQ_NONE;
 
 /* ------------------------------------------------------------------ 통계 블록 (lockStats) */
 typedef struct {
@@ -485,6 +488,18 @@ static int uno_cmd(uint8_t cmd, uint8_t arg)
     return i2c1_write(UNO_I2C_ADDR, b, 2);
 }
 
+/* PC 스캔 요청을 Uno에 전달: 0x05 arg (0 정지, 1 1회, 2 연속) */
+static void uno_forward_scan_req(void)
+{
+    uint8_t r = scan_req;
+    if (r == SCAN_REQ_NONE) return;
+    scan_req = SCAN_REQ_NONE;
+    static const char *const nm[3] = {"stop", "once", "loop"};
+    if (!uno_ok) logln("scan: Uno not connected, '%s' dropped", nm[r]);
+    else if (uno_cmd(0x05, r) == 0) logln("scan: %s -> Uno", nm[r]);
+    else logln("scan: I2C write failed (%s)", nm[r]);
+}
+
 /* Uno 응답 35 B: 0x5A | (img<<4|idx) | 데이터 32 | 합계(바이트 1..33)
  * 0x5A가 아니면 Uno가 아직 조각을 준비 중, 번호가 다르면 SEEK로 다시 맞춘다. */
 static int uno_read_chunk(uint8_t idx, uint8_t out[32])
@@ -586,6 +601,7 @@ static void task_src(void *arg)
             xEventGroupSync(evLink, LNK_SYNC_SRC, LNK_SYNC_SRC | LNK_SYNC_ARQ, pdMS_TO_TICKS(2000));
 
             uint8_t img = 0;
+            uno_forward_scan_req();
             if (uno_ok && uno_status(st) == 0) {
                 uno_scan = (st[1] & 0x80u) ? 1u : 0u;
                 img = st[2] & 0x7Fu;
@@ -606,6 +622,7 @@ static void task_src(void *arg)
                 }
                 if (lost) break;
                 uint8_t pay[32];
+                uno_forward_scan_req(); /* 그림 한 장(수 초) 안에서도 바로 전달 */
                 if (!uno_ok || uno_read_chunk(idx, pay) != 0) builtin_chunk(idx, pay);
                 int s = -1;
                 for (int i = 0; i < (int)LIFI_WINDOW_MAX; i++) {
@@ -693,8 +710,15 @@ static void task_ui(void *arg)
                         while (*a >= '0' && *a <= '9') hz = hz * 10u + (unsigned)(*a++ - '0');
                         set_test(TEST_BLINK, (uint16_t)(hz > 2000u ? 2000u : hz));
                     } else set_test(TEST_DATA, 1);
+                } else if (len >= 4 && memcmp(line, "scan", 4) == 0) {
+                    const char *a = line + 4;
+                    while (*a == ' ') a++;
+                    if (memcmp(a, "once", 4) == 0 || *a == 0) scan_req = 1;
+                    else if (memcmp(a, "loop", 4) == 0) scan_req = 2;
+                    else if (memcmp(a, "stop", 4) == 0) scan_req = 0;
+                    else logln("scan: once | loop | stop");
                 } else if (len) {
-                    logln("commands: laser data | laser on | laser off | laser HZ (1..2000)");
+                    logln("commands: laser data | laser on | laser off | laser HZ (1..2000) | scan once|loop|stop");
                 }
                 len = 0;
             }

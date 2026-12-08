@@ -67,6 +67,7 @@ ARG = (kind << 4) | tag. Nucleo가 그림마다 첫 빛 프레임 전에 보낸�
 | 쓰기 `01 n` | SELECT | 그림 n 선택, 조각 0부터 |
 | 쓰기 `02 n` | TESTPAT | 시험 패턴 n (0 세로 줄무늬, 1 가로 줄무늬, 2 전부 켬, 3 바이트 카운터) |
 | 쓰기 `04 i` | SEEK | 다음 조각을 i로 (순서 복구) |
+| 쓰기 `05 a` | SCAN | 스캐너(`lifi_scan_uno`)만: a = 0 정지, 1 스캔 1회, 2 연속 스캔. PC 뷰어 스캔 버튼 → Nucleo 콘솔 `scan once/loop/stop` → 이 명령 |
 
 ### 3.2 SPI (250 kHz, 모드 0, NSS = PB12 GPIO)
 

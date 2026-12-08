@@ -39,12 +39,38 @@ Uno (서보 2 + 레이저 D8 + DM2007 A0) --SPI/I2C--> Nucleo --레이저 LiFi--
 | 1 | Uno: Arduino IDE로 `uno/lifi_scan_uno/lifi_scan_uno.ino` 업로드 | 시리얼 모니터 115200, `h` 도움말 |
 | 2 | Zybo: RTL이 바뀌었으므로 **Vivado `build_hw.tcl` → XSCT `build_sw.tcl`** → BOOT.BIN | 부팅 로그 `L HDMI out ready`, `L scan CNN: ...` |
 | 3 | Nucleo: `make && ./flash.sh` | Nucleo 로그 `src: Uno source = 16x16 scan map` |
-| 4 | 뷰어 실행 후, Uno 시리얼 모니터에서 `s`(1회) 또는 `l`(연속), 또는 D2 버튼 | 뷰어 왼쪽 캔버스에 16×16 칸이 채워짐, HDMI 왼쪽 큰 격자 |
+| 4 | 뷰어를 `--nucleo` (또는 `--uno`)와 함께 실행하고 그림 아래 **스캔 1회 / 연속 / 정지** 버튼 (Uno 시리얼 `s`/`l`, D2 버튼도 됨) | 뷰어 왼쪽 캔버스에 16×16 칸이 채워짐, HDMI 왼쪽 큰 격자 |
 | 5 | 지도가 256칸 다 차면 | 뷰어 `AI 분류: …`, HDMI 오른쪽 분류 색 상자 + 확신도 막대 |
 
 전송 시간 (예상): 지도 한 장 = 16 프레임. 500 bps에서 약 10초, 2000 bps에서 약 3초. 스캔 한 장(256칸 × 100 ms)은 약 26초이다. 그래서 스캔하는 동안 몇 번에 나눠 보내며, 아직 안 잰 칸은 회색으로 나온다.
 
+### 3.1 PC에서 스캔 시작
+
+| 경로 | 뷰어 실행 | 버튼이 보내는 것 |
+|---|---|---|
+| Nucleo 경유 (권장, Uno USB 불필요) | `python3 pc/lifi_viewer.py --zybo <Zybo 포트> --nucleo <Nucleo 포트>` | Nucleo 콘솔 `scan once` / `scan loop` / `scan stop` → I2C `05 a` → Uno |
+| Uno USB 직접 | `python3 pc/lifi_viewer.py --zybo <Zybo 포트> --uno <Uno 포트>` | Uno 시리얼 `s` / `L` / `x` |
+
+Nucleo 경유일 때 요청은 Nucleo Source 태스크가 다음 조각을 읽기 전에 전달한다(I2C는 Source 태스크만 쓴다). 그래서 링크가 연결된 뒤에만 전달되고, 지연은 프레임 1개 정도(1초 미만 예상)이다. Nucleo 로그 `scan: once -> Uno`와 Uno 로그 `PC: one scan`으로 확인한다. 스캔 중 `정지`는 다음 칸에서 멈춘다.
+
 ## 4. AI 가중치 (학습 → 업로드)
+
+### 4.1 받은 가중치 적용 (`~/Desktop/weight`, 2026-12-08)
+
+`register_freertos/qqq.py` + `scan_ml/train_cnn.py --input-kind display`로 만든 `model_int8.onnx`(QDQ int8)와 `metadata.json`을 적용했다.
+
+| 항목 | 내용 |
+|---|---|
+| 명령 | `python3 pc/scan_ml/export_weights.py ~/Desktop/weight --check` |
+| 변환 | int8 가중치 → `(q - zp) × scale` float (채널별 scale). PS는 float로 계산 |
+| 클래스 | 0 `car`, 1 `empty` |
+| 입력 | `ROI Highlight · synthetic background` 표시값 / 1023. Zybo도 같은 전처리를 한다: 윤곽(탱크 모양 20점) 안은 5~95 백분위로 600~1023에 다시 맞추고, 밖은 고정 시드 난수 배경(0~300)과 경계 깃털 |
+| 확인 | C 추론 = numpy 계산 (로짓 차이 4×10⁻⁷), onnxruntime int8과 분류 같음 (로짓 차이 0.015 이내, 활성값 양자화 때문) |
+| 주의 | 학습 데이터가 클래스당 1장이라 모델이 거의 학습되지 않았다. 받은 표시값 6장(car 3, empty 3)을 onnxruntime으로 넣으면 **모두 `empty`**(로짓 차이 0.1 정도, 확률 약 53 %)로 나온다. metadata의 시험 정확도도 50 %이다. 보드에서도 항상 `empty`가 나올 것으로 예상하며, 라벨당 수십 장을 모아 다시 학습해야 의미 있는 분류가 된다 |
+
+다시 학습한 뒤에도 같은 명령으로 넣는다 (폴더에 `model_fp32.pt`, `model_fp32.onnx`, `model_int8.onnx` 중 하나 + `metadata.json`).
+
+### 4.2 직접 학습
 
 | 순서 | 명령 (PC, `pc/scan_ml/`) | 결과 |
 |---|---|---|
@@ -62,8 +88,9 @@ Uno (서보 2 + 레이저 D8 + DM2007 A0) --SPI/I2C--> Nucleo --레이저 LiFi--
 | `G` | `G tag 완료칸수 hex768` | 16×16 ADC, 행 우선, 칸마다 16진 3자리, `FFF` = 아직 안 잰 칸 |
 | `K` | `K tag cls 확률% 이름 추론µs` | CNN 결과. `cls = -1`은 가중치 없음 |
 | `hdmi on` / `off` / `bar` | 뷰어 입력창 | HDMI 켬 / 검정 / 색 막대 시험 화면 (모니터 연결 확인용) |
+| `scan once` / `loop` / `stop` | Nucleo 콘솔 (뷰어 스캔 버튼) | Uno에 스캔 1회 / 연속 / 정지 요청 (I2C `05 a`) |
 
-Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 `l`(연속 스캔 켬/끔)과 `n`(Nucleo 읽기 횟수)이다. 연속 스캔 중에는 `x` 외 입력을 버린다.
+Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 `l`(연속 스캔 켬/끔), `L`(연속 스캔 켬), `n`(Nucleo 읽기 횟수)이다. 연속 스캔 중에는 `x` 외 입력을 버린다.
 
 ## 6. HDMI 화면 (640×480, 60 Hz)
 
@@ -91,5 +118,7 @@ Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 
 | TMDS 인코더 | iverilog, 무작위 2만 개 → 복호 | 복호 오류 0, 누적 불균형 ±8 이내 |
 | HDMI 블록 레지스터·타이밍 | iverilog (`-DSIM`) | ID·쓰기·읽기 정상, 1프레임 = 800×525 |
 | CNN C 추론 | `export_weights.py --check`, 무작위 모델 | PyTorch 대비 로짓 차이 4×10⁻⁷ |
+| 받은 int8 가중치 + ROI 전처리 | `export_weights.py ~/Desktop/weight --check` | C = numpy (3.7×10⁻⁷), onnxruntime과 분류 일치 |
+| 스캔 제어 | Uno 컴파일(플래시 65 %, RAM 871 B), Nucleo `make` | 통과 (보드 동작은 미검증) |
 | 뷰어 | 가짜 `G`/`K` 로그를 `--replay` | 지도 표시, `zscan_*.csv` 저장 |
 | **미검증** | Vivado 합성·배치, 실제 모니터 출력, 보드 3개 연동 | 보드에서 확인 필요 |

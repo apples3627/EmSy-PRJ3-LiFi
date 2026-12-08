@@ -283,6 +283,10 @@ static void waitMs(uint32_t duration) {
 // While a scan/test owns the device, only x is accepted; other input is discarded.
 static bool stopRequested() {
     bool stop = false;
+    if (linkScanReq == 0) {  // PC "scan stop" via the Nucleo
+        linkTakeScanReq();
+        stop = true;
+    }
     while (RegisterSerial.available()) {
         if (RegisterSerial.read() == 'x') {
             stop = true;
@@ -509,7 +513,8 @@ static void printGuide() {
     RegisterSerial.println(F("f 0..3: record aim | f 4: save four corners | f -1: clear"));
     RegisterSerial.println(F("k N: step (1..60 us) | p N: period (80..1000 ms)"));
     RegisterSerial.println(F("+ / -: backlash A +/-2 us | 1 / 0: laser ON / OFF"));
-    RegisterSerial.println(F("l: continuous scan on/off | D2 button: one scan"));
+    RegisterSerial.println(F("l: continuous scan on/off | L: on | D2 button: one scan"));
+    RegisterSerial.println(F("PC viewer scan buttons also arrive via Nucleo I2C"));
     RegisterSerial.println(F("h: help | r: status | n: Nucleo link counters"));
 }
 
@@ -546,6 +551,10 @@ static void processCommand(char *line) {
     }
     switch (cmd) {
         case 's': scan_once(); break;
+        case 'L':
+            loopScan = true;
+            RegisterSerial.println(F("Continuous scan ON (x to stop)"));
+            return;
         case 'l':
             loopScan = !loopScan;
             RegisterSerial.println(loopScan ? F("Continuous scan ON (x to stop)") : F("Continuous scan OFF"));
@@ -654,6 +663,18 @@ static void applicationTask(void *) {
             } else {
                 commandOverflow = true;
             }
+        }
+        uint8_t req = linkTakeScanReq();
+        if (req == 0) {
+            loopScan = false;
+            laserWrite(false);
+            RegisterSerial.println(F("PC: scan stop"));
+        } else if (req == 1) {
+            RegisterSerial.println(F("PC: one scan"));
+            scan_once();
+        } else if (req == 2) {
+            loopScan = true;
+            RegisterSerial.println(F("PC: continuous scan ON"));
         }
         if (xSemaphoreTake(semBtn, 0) == pdTRUE) {
             waitMs(30);  // debounce: still pressed?

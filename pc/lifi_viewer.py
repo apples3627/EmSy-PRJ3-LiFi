@@ -5,6 +5,8 @@
     python pc/lifi_viewer.py --zybo COM5                 # Windows
     python pc/lifi_viewer.py --zybo /dev/tty.usbserial-XXXX --nucleo /dev/tty.usbmodemYYYY
     python pc/lifi_viewer.py --replay logs/sample.log    # 보드 없이 기록 다시 보기
+    python pc/lifi_viewer.py --zybo COM5 --nucleo COM7   # 스캔 시작 버튼: Nucleo 경유 (I2C → Uno)
+    python pc/lifi_viewer.py --zybo COM5 --uno COM8      # 스캔 시작 버튼: Uno USB 직접
 
 Zybo 콘솔 줄 형식 (docs/PROTOCOL.md):
     I tag            새 그림 시작
@@ -13,7 +15,8 @@ Zybo 콘솔 줄 형식 (docs/PROTOCOL.md):
     S k=v ...        1초 통계
     L text           로그
     C n 16x4hex, CE  캡처 덤프 (cap 명령) → captures/ 에 저장, train_perceptron.py 입력
-Nucleo VCP(115200)의 "N ..." 줄은 로그 창에 같이 보여 준다.
+Nucleo VCP(115200)의 "N ..." 줄과 Uno USB(115200) 줄은 로그 창에 같이 보여 준다.
+스캔 버튼(1회/연속/정지)은 --uno 가 있으면 Uno 로 s/L/x, 없으면 --nucleo 로 "scan once|loop|stop" 을 보낸다.
 아래 입력창에 명령을 치면 Zybo로 보낸다 (help, dec nn, w 4, rate 3, selftest 2 1, cap ...).
 """
 import argparse
@@ -104,7 +107,7 @@ class Reader(threading.Thread):
                 for line in fp:
                     line = line.rstrip("\r\n")
                     src = self.src
-                    if line[:2] in ("Z ", "N "):  # 뷰어가 남긴 session_*.log 형식
+                    if line[:2] in ("Z ", "N ", "U "):  # 뷰어가 남긴 session_*.log 형식
                         src, line = line[0], line[2:]
                     self.q.put((src, line))
                     time.sleep(0.002 if line.startswith(("R", "C")) else 0.05)
@@ -125,12 +128,13 @@ class Viewer:
     GRAPH_KEYS = [("Bps", "#1f77b4", "B/s"), ("fer_ppm", "#d62728", "FER ppm"), ("cpu", "#2ca02c", "CPU %"),
                   ("thr", "#ff7f0e", "thr(빛 평균)"), ("amp", "#9467bd", "amp(깜빡임)")]
 
-    def __init__(self, root, zybo, nucleo, logdir):
-        self.root, self.zybo, self.nucleo = root, zybo, nucleo
+    def __init__(self, root, zybo, nucleo, logdir, uno=None):
+        self.root, self.zybo, self.nucleo, self.uno = root, zybo, nucleo, uno
         self.q = queue.Queue()
         zybo.q = self.q
-        if nucleo:
-            nucleo.q = self.q
+        for r in (nucleo, uno):
+            if r:
+                r.q = self.q
         os.makedirs(logdir, exist_ok=True)
         stamp = time.strftime("%Y%m%d_%H%M%S")
         self.logdir = logdir
@@ -162,6 +166,12 @@ class Viewer:
         self.scan_label = ttk.Label(left, text="", font=("TkDefaultFont", 12, "bold"), foreground="#c00000")
         self.scan_label.pack()
         self.scan_saved_tag = None
+        scanrow = ttk.Frame(left)
+        scanrow.pack(pady=(2, 4))
+        via = "Uno USB" if uno else "Nucleo" if nucleo else "포트 없음"
+        ttk.Label(scanrow, text=f"스캔 ({via})").pack(side="left")
+        for label, kind in [("1회", "once"), ("연속", "loop"), ("정지", "stop")]:
+            ttk.Button(scanrow, text=label, command=lambda k=kind: self.scan_ctl(k)).pack(side="left", padx=1)
 
         # ---- 기준 그림(송신한 그림)과 비교 ----
         self.refs = lifi_ref.references()
@@ -339,6 +349,18 @@ class Viewer:
         self.append(f"> {text}")
         self.zybo.write(text)
 
+    def scan_ctl(self, kind):
+        """스캔 시작/연속/정지: Uno USB 가 열려 있으면 직접, 아니면 Nucleo → I2C → Uno."""
+        if self.uno:
+            c = {"once": "s", "loop": "L", "stop": "x"}[kind]
+            self.append(f"> [uno] {c}")
+            self.uno.write(c)
+        elif self.nucleo:
+            self.append(f"> [nucleo] scan {kind}")
+            self.nucleo.write(f"scan {kind}")
+        else:
+            self.append("스캔 제어: --nucleo PORT 또는 --uno PORT 로 뷰어를 실행해야 한다")
+
     def send_cmd(self, _evt=None):
         text = self.cmd.get().strip()
         if text:
@@ -367,6 +389,9 @@ class Viewer:
 
     # ------------------------------------------------------------ 줄 처리
     def handle(self, src, line):
+        if src == "U":
+            self.append("[uno] " + line)
+            return
         if src == "N":
             if line.startswith("N "):
                 self.append("[nucleo] " + line[2:])
@@ -642,6 +667,7 @@ def main():
     ap.add_argument("--zybo", help="Zybo USB-UART 포트 (J14 micro-USB)")
     ap.add_argument("--zybo-baud", type=int, default=921600)
     ap.add_argument("--nucleo", help="Nucleo ST-LINK VCP 포트 (선택)")
+    ap.add_argument("--uno", help="Uno USB 포트 (선택, 스캔 버튼을 Uno 에 직접 보냄)")
     ap.add_argument("--replay", help="session_*.log 또는 Zybo 출력 기록 파일")
     ap.add_argument("--logdir", default=os.path.join(HERE, "logs"))
     a = ap.parse_args()
@@ -650,11 +676,13 @@ def main():
     q = queue.Queue()
     zybo = Reader(q, "Z", a.zybo, a.zybo_baud, replay=a.replay)
     nucleo = Reader(q, "N", a.nucleo, 115200) if a.nucleo else None
+    uno = Reader(q, "U", a.uno, 115200) if a.uno else None
     root = tk.Tk()
-    Viewer(root, zybo, nucleo, a.logdir)
+    Viewer(root, zybo, nucleo, a.logdir, uno)
     zybo.start()
-    if nucleo:
-        nucleo.start()
+    for r in (nucleo, uno):
+        if r:
+            r.start()
     root.mainloop()
 
 

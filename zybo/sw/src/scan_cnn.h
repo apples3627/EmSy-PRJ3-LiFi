@@ -2,11 +2,11 @@
  * scan_cnn.h — 16x16 스캔 지도 분류 CNN (PS 추론, float)
  *
  * 구조 (pc/scan_ml/train_cnn.py 의 TinyScanCNN 과 같다)
- *   입력 [1,16,16] = ADC / 1023
+ *   입력 [1,16,16] = ADC / 1023, 또는 (SCAN_CNN_INPUT_ROI) qqq.py ROI Highlight 표시값 / 1023
  *   Conv 1->8 3x3 pad1 → ReLU → MaxPool2 → [8,8,8]
  *   Conv 8->16 3x3 pad1 → ReLU → MaxPool2 → [16,4,4]
  *   Flatten (c*16 + y*4 + x) → Linear 256 -> classes
- * 가중치: scan_cnn_weights.h (pc/scan_ml/export_weights.py 가 model_fp32.pt 에서 만든다)
+ * 가중치: scan_cnn_weights.h (pc/scan_ml/export_weights.py 가 model_fp32.pt 또는 model_int8.onnx 에서 만든다)
  */
 #ifndef SCAN_CNN_H
 #define SCAN_CNN_H
@@ -26,6 +26,7 @@ typedef struct {
 int scan_cnn_run(const uint16_t map[16][16], scan_result_t *r);
 const char *scan_cnn_class_name(int cls);
 int scan_cnn_trained(void);
+int scan_cnn_input_roi(void); /* 1: ROI Highlight 전처리 후 추론 */
 
 /* 0..1 → RGB444 (검정-파랑-초록-노랑, 뷰어와 같은 색) */
 uint16_t scan_color444(float t);

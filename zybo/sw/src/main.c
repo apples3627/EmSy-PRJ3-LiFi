@@ -1010,7 +1010,8 @@ static void task_init(void *arg)
     } else {
         con_printf("L HDMI out: not in this bitstream\r\n");
     }
-    con_printf("L scan CNN: %s\r\n", scan_cnn_trained() ? "trained weights loaded" : "no weights yet (scan_cnn_weights.h)");
+    con_printf("L scan CNN: %s%s\r\n", scan_cnn_trained() ? "trained weights loaded" : "no weights yet (scan_cnn_weights.h)",
+               scan_cnn_input_roi() ? ", input = ROI Highlight display" : "");
 
     /* UART Lite FIFO 초기화 + 인터럽트 */
     Xil_Out32(LIFI_UARTLITE_BASE + UL_CTRL, UL_CTRL_RST_TX | UL_CTRL_RST_RX | UL_CTRL_INTR_EN);
