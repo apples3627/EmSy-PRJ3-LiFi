@@ -53,6 +53,10 @@
 | 6 | 16개 모두 ACK → IMG_DONE(tag), 2초 쉬고 다음 그림 | 그림 완성 `D tag ms` |
 | 끊김 | 연속 타임아웃 → `LNK_LOST` → 1단계부터 | 1초간 프레임 없으면 `L link lost` |
 
+### 2.2 그림 종류 (LINK_IMG_KIND = 0x31, N→Z)
+
+ARG = (kind << 4) | tag. Nucleo가 그림마다 첫 빛 프레임 전에 보낸다. kind 0은 64×64 1bpp 그림이다. kind 1은 Uno 스캐너의 16×16 uint16 LE 지도로, 조각 번호가 스캔 행이고 0xFFFF는 아직 안 잰 칸이다. 이 메시지를 모르는 이전 Zybo 소프트웨어는 무시한다. 스캐너 Uno는 I2C 상태 2번째 바이트를 0x81(bit7 = 스캐너)로 보낸다. 자세한 내용은 [SCAN_HDMI.md](SCAN_HDMI.md).
+
 ## 3. Uno 인터페이스 (Nucleo가 마스터)
 
 ### 3.1 I2C (주소 0x42, 100 kHz)
@@ -99,6 +103,10 @@ NSS를 내리고 80 µs 뒤 35 B를 바이트마다 60 µs 간격으로 읽는�
 | ber_ppm | 비트 오류 추정 = fer_ppm / 288 (오류 프레임당 1비트 오류로 본 하한값) |
 | cpu / swload_permil / proc_us | PS CPU 점유율 % / PS 복호기 ISR 부하 ‰ / 프레임 처리 최대 시간 |
 | thr / amp / lock | 현재 문턱, 진폭 (XADC 코드), 클럭 잠금 |
+
+### 4.1 스캔 지도 줄
+
+`G tag 완료칸수 hex768`(지도, 칸마다 3자리, FFF = 안 잰 칸), `K tag cls 확률% 이름 추론µs`(CNN 결과, cls = -1 가중치 없음).
 
 ## 5. PL 레지스터 (AXI-Lite, 기본 주소 0x43C0_0000)
 

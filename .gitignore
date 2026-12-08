@@ -27,3 +27,5 @@ zybo/sim/
 *.pdf
 pc/depth_calib.json
 pc/depth_calib.png
+pc/scan_ml/scan_dataset*/
+pc/scan_ml/model_out/

@@ -43,6 +43,9 @@ Uno와 Zybo는 직접 연결하지 않는다. 5 V 신호가 Zybo(3.3 V, 5 V 비�
 
 ### 1.2 Arduino Uno
 
+스캐너 스케치(`uno/lifi_scan_uno`)를 쓰면 D5/D6 서보, D8 스캔 레이저, A0 DM2007, D2 버튼이 추가되고 D7 LED는 쓰지 않는다. 핀 표는 [SCAN_HDMI.md](SCAN_HDMI.md) 2절에 있다. SPI/I2C 배선은 아래와 같다.
+
+
 | 기능 | 핀 | 상대 | 비고 |
 |---|---|---|---|
 | SPI SS | D10 (PB2) | Nucleo PB12 | 내부 풀업, PCINT2로 상승 감지 |
@@ -67,6 +70,7 @@ Uno와 Zybo는 직접 연결하지 않는다. 5 V 신호가 Zybo(3.3 V, 5 V 비�
 | GND | JE5 | — | Nucleo GND | |
 | 디버그 출력 | JB1..JB4 | V8 / W8 / U7 / V7 | 오실로스코프 | s(슬라이서), bit_toggle, in_frame, locked |
 | LED0..3 | 보드 LED | M14 / M15 / G14 / D18 | — | 하트비트, 링크, 수신 중, 최근 오류 |
+| HDMI TX | J11 단자 | H16/H17, D19/D20, C20/B20, B19/A20, HPD E18 | 모니터 | 640×480 60 Hz DVI (`hdmi_scan_out.v`) |
 | SW0 / SW1 | 보드 스위치 | G15 / P15 | — | SW0 = PS 복호기, SW1 = 퍼셉트론 복호기 |
 | BTN0 / BTN1 | 보드 버튼 | K18 / P16 | — | BTN0 = 통계 초기화, BTN1 = 자가 시험 |
 

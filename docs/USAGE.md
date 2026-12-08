@@ -1,6 +1,6 @@
 # 사용법 한 장 정리
 
-자세한 내용: 빌드 [BUILD_RUN.md](BUILD_RUN.md), 배선 [WIRING.md](WIRING.md), 실험 [EXPERIMENTS.md](EXPERIMENTS.md).
+자세한 내용: 빌드 [BUILD_RUN.md](BUILD_RUN.md), 배선 [WIRING.md](WIRING.md), 실험 [EXPERIMENTS.md](EXPERIMENTS.md), **스캔 지도·AI 분류·HDMI [SCAN_HDMI.md](SCAN_HDMI.md)**.
 
 ## 1. 코드를 바꾼 뒤 보드에 올리기
 
@@ -9,7 +9,7 @@
 | Zybo (C만 바뀜) | Windows, **XSCT 창** (시작 메뉴 → Xilinx Software Command Line Tool 2022.2) | `source C:/work/PRJ3/zybo/vitis/build_sw.tcl` | `zybo/build/sd/BOOT.BIN` → SD 루트에 복사, JP5 = SD, 전원 다시 켬 |
 | Zybo (RTL·블록 디자인도 바뀜) | Windows, Vivado Tcl Console → 그다음 XSCT 창 | `source C:/work/PRJ3/zybo/vivado/build_hw.tcl` → 위 명령 | 〃 |
 | Nucleo | Mac 터미널 (USB 연결) | `cd ~/Desktop/EmSy/PRJ3/nucleo && make && ./flash.sh` | `** Verified OK **` (NODE_F103RB 드라이브가 안 보여도 됨) |
-| Uno | Arduino IDE | `uno/lifi_uno/lifi_uno.ino` 업로드 | |
+| Uno | Arduino IDE | 스캐너: `uno/lifi_scan_uno/lifi_scan_uno.ino` (그림 송신은 이전 `uno/lifi_uno/`) 업로드 | 시리얼 `h` |
 
 Zybo가 정상 부팅하면 LD0이 1초마다 깜빡인다.
 
@@ -51,6 +51,7 @@ Zybo가 정상 부팅하면 LD0이 1초마다 깜빡인다.
 | `dec pl` / `dec ps` / `dec nn` | 복호기: FPGA / CPU 소프트웨어 / 퍼셉트론(AI) |
 | `arq 0` / `arq 1` | 재전송 끔 / 켬 |
 | `w N` | 윈도우 크기 1~8 |
+| `hdmi on` / `off` / `bar` | HDMI 출력 켬 / 끔 / 색 막대 시험 |
 | `selftest` | 레이저 없이 PL 내부 루프백으로 그림 수신 시험 |
 | `cap` | 파형 1024 샘플 캡처 → 파형 창 |
 | `stat` / `clear` | PL 카운터 보기 / 통계 초기화 |
@@ -81,3 +82,7 @@ Nucleo 쪽 PC 터미널(115200)에서도 `laser on|off|HZ|data`를 쓸 수 있�
 보드 없이 시험: `python pc/depth_calib.py --synthetic`.
 
 **스캔 이미지**: 뷰어 `스캔 모드` → 칸 수·간격 설정 → 칸마다 센서를 옮기고 **스페이스**(1초 측정, Backspace = 되돌리기) → `저장` → `pc/logs/scan_*.csv`, `scan_*.png` (반사 지도, 보정이 있으면 깊이 지도). 자세히는 [EXPERIMENTS.md](EXPERIMENTS.md) M7-2.
+
+## 7. 스캔 지도 → Zybo AI → PC·HDMI
+
+Uno 시리얼에서 `s`(1회), `l`(연속), 또는 D2 버튼을 쓴다. 뷰어 왼쪽에 16×16 지도가 채워지고, 다 차면 `AI 분류`가 나온다. HDMI TX에 모니터를 꽂으면 같은 내용이 나온다. 가중치 학습과 업로드는 [SCAN_HDMI.md](SCAN_HDMI.md) 4절을 본다.

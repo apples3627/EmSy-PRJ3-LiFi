@@ -8,7 +8,8 @@
  *   LinkRx    4  UART Lite 수신 ISR → 스트림 버퍼 → HELLO 처리(속도 설정)
  *   ImageAsm  3  SEQ 중복 제거, 그림 버퍼에 기록 (뮤텍스)
  *   Cmd       2  PC 명령 (PS UART1 수신 ISR → 스트림 버퍼), 스위치/버튼
- *   Display   2  100 ms 주기, 바뀐 행을 PC로 (잠금 순서: 그림 버퍼 → 콘솔)
+ *   Display   2  100 ms 주기, 바뀐 행을 PC로 (잠금 순서: 그림 버퍼 → 콘솔), HDMI 화면 갱신
+ *   ScanAI    2  스캔 지도 1장 완성(태스크 알림) → CNN 추론 → K 줄 + HDMI 분류 상자
  *   Logger    1  메시지 버퍼 로그 + 1초 소프트웨어 타이머 통계
  *
  * 인터럽트: PL 수신기(61, level), UART Lite(62, rising edge), PS UART1(82), TTC0(SW 복호기)
@@ -38,6 +39,7 @@
 #include "lifi_mdec.h"
 #include "lifi_proto.h"
 #include "lifi_regs.h"
+#include "scan_cnn.h"
 
 #ifndef CONSOLE_BAUD
 #define CONSOLE_BAUD 921600U
@@ -94,6 +96,7 @@ static EventGroupHandle_t evSys;       /* 시스템 상태 비트 */
 static TimerHandle_t tmrStats;         /* 1초 auto-reload */
 static TimerHandle_t tmrAck[LIFI_WINDOW_MAX]; /* ACK 지연 주입 one-shot */
 static TaskHandle_t hLogger;
+static TaskHandle_t hScan;             /* ScanAI: ImageAsm 이 스캔 지도 완성 시 알림 */
 
 #define EV_LINK_UP (1U << 0)
 #define EV_SELFTEST (1U << 1)
@@ -112,6 +115,20 @@ static uint64_t g_dirty;
 static uint16_t g_have;
 static int g_tag = -1;
 static TickType_t g_img_t0;
+static uint8_t g_img_kind = LIFI_KIND_BITMAP; /* 지금 버퍼의 종류 (LINK_IMG_KIND) */
+static volatile uint8_t g_kind_next = 0xFF;   /* LinkRx: (kind<<4)|tag, 0xFF = 아직 없음 */
+
+/* ------------------------------------------------------------------ HDMI (PL hdmi_scan_out) */
+#ifdef LIFI_HDMI_BASE
+#define HDMI_OK 1
+static inline void hd_wr(uint32_t off, uint32_t v) { Xil_Out32(LIFI_HDMI_BASE + off, v); }
+static inline uint32_t hd_rd(uint32_t off) { return Xil_In32(LIFI_HDMI_BASE + off); }
+#else
+#define HDMI_OK 0 /* 이전 비트스트림(XSA)에는 HDMI 블록이 없다: 접근하지 않음 */
+static inline void hd_wr(uint32_t off, uint32_t v) { (void)off; (void)v; }
+static inline uint32_t hd_rd(uint32_t off) { (void)off; return 0; }
+#endif
+static volatile uint8_t g_hdmi_ok; /* ID 확인됨 */
 
 /* 통계 (단일 작성자 원칙, 읽기는 Logger) */
 typedef struct {
@@ -466,6 +483,8 @@ static void task_linkrx(void *arg)
                 link_msg_t m = {LINK_READY, g_rate, 0};
                 xQueueSendToFront(qAck, &m, pdMS_TO_TICKS(10));
                 log_msg("link: HELLO rate=%u bps -> READY", lifi_rate_bps(g_rate));
+            } else if (type == LINK_IMG_KIND) {
+                g_kind_next = a;
             } else if (type == LINK_IMG_DONE) {
                 log_msg("link: Nucleo finished image tag %u", a);
             }
@@ -490,7 +509,10 @@ static void task_imageasm(void *arg)
             memset(g_img, 0, sizeof g_img);
             g_dirty = ~0ULL;
             g_img_t0 = xTaskGetTickCount();
-            log_msg("image: new tag %u", tag);
+            uint8_t kn = g_kind_next;
+            if (kn != 0xFF && (kn & 0x0Fu) == tag) g_img_kind = (uint8_t)(kn >> 4);
+            if (g_img_kind == LIFI_KIND_SCAN) memset(g_img, 0xFF, sizeof g_img); /* 안 잰 칸 */
+            log_msg("image: new tag %u (%s)", tag, g_img_kind == LIFI_KIND_SCAN ? "scan map" : "picture");
         }
         if ((g_have & (1u << idx)) && !p.bad) {
             st.dups++; /* 재전송 중복: 그림에 반영하지 않음 (ACK는 이미 다시 보냄) */
@@ -508,6 +530,7 @@ static void task_imageasm(void *arg)
                     con_write(b);
                     xSemaphoreGive(mtxConsole);
                 }
+                if (g_img_kind == LIFI_KIND_SCAN && hScan) xTaskNotifyGive(hScan);
             }
         }
         xSemaphoreGive(mtxImage);
@@ -522,6 +545,7 @@ static void task_display(void *arg)
     uint8_t rows[LIFI_IMG_BYTES];
     TickType_t last = xTaskGetTickCount();
     int shown_tag = -2;
+    static char gline[16 + 3 * 256 + 4];
     for (;;) {
         vTaskDelayUntil(&last, pdMS_TO_TICKS(100));
         if (xSemaphoreTake(mtxImage, pdMS_TO_TICKS(50)) != pdTRUE) continue;
@@ -529,6 +553,7 @@ static void task_display(void *arg)
         int tag = g_tag;
         g_dirty = 0;
         if (d) memcpy(rows, g_img, sizeof rows);
+        uint8_t kind = g_img_kind;
         /* 잠금 순서 고정: 그림 버퍼 → 콘솔 (반대 순서로 잡는 태스크 없음) */
         if (xSemaphoreTake(mtxConsole, pdMS_TO_TICKS(50)) != pdTRUE) {
             g_dirty |= d;
@@ -536,6 +561,52 @@ static void task_display(void *arg)
             continue;
         }
         xSemaphoreGive(mtxImage);
+        if (d && kind == LIFI_KIND_SCAN) {
+            /* G tag n_done hex(3자리 x 256, 행 우선), FFF = 안 잰 칸 */
+            uint16_t lo = 0xFFFF, hi = 0;
+            unsigned done = 0;
+            int k = snprintf(gline, sizeof gline, "G %d ", tag);
+            char *q = gline + k + 4; /* n_done 자리 "NNN " 뒤 */
+            for (unsigned i = 0; i < 256; i++) {
+                uint16_t v = (uint16_t)(rows[2 * i] | (rows[2 * i + 1] << 8));
+                if (v > 1023) v = 0xFFF;
+                else {
+                    done++;
+                    if (v < lo) lo = v;
+                    if (v > hi) hi = v;
+                }
+                *q++ = hx[(v >> 8) & 15];
+                *q++ = hx[(v >> 4) & 15];
+                *q++ = hx[v & 15];
+            }
+            *q++ = '\r';
+            *q++ = '\n';
+            *q = 0;
+            char nd[5];
+            snprintf(nd, sizeof nd, "%3u ", done);
+            memcpy(gline + k, nd, 4);
+            con_write(gline);
+            xSemaphoreGive(mtxConsole);
+            if (g_hdmi_ok) { /* HDMI: 칸 색 (최솟값~최댓값을 색 지도로), 안 잰 칸은 회색 */
+                float span = (hi > lo) ? (float)(hi - lo) : 1.0f;
+                for (unsigned i = 0; i < 256; i++) {
+                    uint16_t v = (uint16_t)(rows[2 * i] | (rows[2 * i + 1] << 8));
+                    hd_wr(HD_CELL + 4u * i, v > 1023 ? 0x333u : scan_color444((float)(v - lo) / span));
+                }
+            }
+            shown_tag = tag;
+            continue;
+        }
+        if (d && g_hdmi_ok) { /* HDMI: 64x64 그림, 1행 = 8 B = 2 워드 */
+            for (unsigned r = 0; r < LIFI_IMG_H; r++) {
+                if (!(d & (1ULL << r))) continue;
+                for (unsigned h = 0; h < 2; h++) {
+                    const uint8_t *b4 = &rows[r * LIFI_ROW_BYTES + 4u * h];
+                    hd_wr(HD_BMP + 4u * (2u * r + h),
+                          ((uint32_t)b4[0] << 24) | ((uint32_t)b4[1] << 16) | ((uint32_t)b4[2] << 8) | b4[3]);
+                }
+            }
+        }
         if (tag != shown_tag && tag >= 0) {
             char b[16];
             snprintf(b, sizeof b, "I %d\r\n", tag);
@@ -557,6 +628,56 @@ static void task_display(void *arg)
             con_write(line);
         }
         xSemaphoreGive(mtxConsole);
+    }
+}
+
+/* ------------------------------------------------------------------ 태스크: ScanAI */
+/* 스캔 지도 1장이 다 모이면 CNN 으로 분류: K tag cls conf% name us (C 는 캡처 줄이라 K)
+ * 1초마다 HDMI 모니터 연결(HPD)이 바뀌었는지도 확인한다. */
+static void task_scanai(void *arg)
+{
+    (void)arg;
+    static uint16_t map[16][16];
+    uint32_t last_hpd = 2;
+    for (;;) {
+        uint32_t got = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        if (g_hdmi_ok) {
+            uint32_t hpd = hd_rd(HD_STATUS) & HD_STATUS_HPD;
+            if (hpd != last_hpd) {
+                log_msg("hdmi: monitor %s", hpd ? "connected (640x480 60 Hz)" : "not connected");
+                last_hpd = hpd;
+            }
+        }
+        if (!got) continue;
+        int tag;
+        if (xSemaphoreTake(mtxImage, pdMS_TO_TICKS(50)) != pdTRUE) continue;
+        tag = g_tag;
+        for (unsigned i = 0; i < 256; i++) map[i / 16][i % 16] = (uint16_t)(g_img[2 * i] | (g_img[2 * i + 1] << 8));
+        xSemaphoreGive(mtxImage);
+        int valid = 1;
+        for (unsigned i = 0; i < 256; i++) {
+            if (map[i / 16][i % 16] > 1023) valid = 0;
+        }
+        if (!valid) {
+            log_msg("scan: tag %d has unmeasured cells (scan still running) -> no inference", tag);
+            continue;
+        }
+        scan_result_t r;
+        XTime t0, t1;
+        XTime_GetTime(&t0);
+        scan_cnn_run(map, &r);
+        XTime_GetTime(&t1);
+        unsigned us = (unsigned)((t1 - t0) / (COUNTS_PER_SECOND / 1000000U));
+        if (xSemaphoreTake(mtxConsole, pdMS_TO_TICKS(50)) == pdTRUE) {
+            char b[64];
+            snprintf(b, sizeof b, "K %d %d %u %s %u\r\n", tag, r.cls, r.conf_pct, scan_cnn_class_name(r.cls), us);
+            con_write(b);
+            xSemaphoreGive(mtxConsole);
+        }
+        if (g_hdmi_ok) {
+            hd_wr(HD_CLASS_RGB, scan_class_rgb(r.cls));
+            hd_wr(HD_CONF, r.cls < 0 ? 0u : (r.conf_pct * 255u) / 100u);
+        }
     }
 }
 
@@ -719,6 +840,7 @@ static void help(void)
     con_printf("L commands: dec pl|ps|nn  w N  arq 0|1  delay MS  rate N|pot  thr auto|V\r\n");
     con_printf("L           k N  minamp N  invert 0|1  selftest [noise] [isi]  cap  wt i v  bias v  stat  clear  mon 0|1\r\n");
     con_printf("L           laser data|on|off|HZ  (Nucleo laser test: steady or blink 1..253 Hz)\r\n");
+    con_printf("L           hdmi on|off|bar  (HDMI 640x480: scan map / picture / class)\r\n");
 }
 
 static void do_command(char *line)
@@ -729,7 +851,17 @@ static void do_command(char *line)
     if (n <= 0) return;
     v1 = (int)strtol(a1, NULL, 0);
     link_msg_t m = {0, 0, 0};
-    if (!strcmp(cmd, "dec")) {
+    if (!strcmp(cmd, "hdmi")) {
+        if (!g_hdmi_ok) {
+            log_msg("hdmi: no HDMI block in this bitstream (rebuild with build_hw.tcl)");
+        } else {
+            uint32_t c = !strcmp(a1, "off") ? 0u : !strcmp(a1, "bar") ? (HD_CTRL_EN | HD_CTRL_BARS) : HD_CTRL_EN;
+            hd_wr(HD_CTRL, c);
+            uint32_t s2 = hd_rd(HD_STATUS);
+            log_msg("hdmi: %s, monitor %s, mmcm %s, frames %lu", a1, (s2 & HD_STATUS_HPD) ? "connected" : "not connected",
+                    (s2 & HD_STATUS_LOCKED) ? "locked" : "NOT locked", (unsigned long)(s2 >> 16));
+        }
+    } else if (!strcmp(cmd, "dec")) {
         set_decoder(!strcmp(a1, "ps") ? DEC_PS : !strcmp(a1, "nn") ? DEC_NN : DEC_PL);
     } else if (!strcmp(cmd, "w") && n >= 2) {
         m.type = LINK_SET_W;
@@ -868,6 +1000,17 @@ static void task_init(void *arg)
                    (unsigned long)id);
     }
     con_printf("L PL id=%08lX caps=%08lX\r\n", (unsigned long)id, (unsigned long)rx_rd(RX_CAPS));
+    if (HDMI_OK && hd_rd(HD_ID) == HD_ID_VALUE) {
+        g_hdmi_ok = 1;
+        hd_wr(HD_CTRL, HD_CTRL_EN);
+        hd_wr(HD_CLASS_RGB, scan_class_rgb(-1));
+        hd_wr(HD_CONF, 0);
+        con_printf("L HDMI out ready (640x480 60 Hz), monitor %s\r\n",
+                   (hd_rd(HD_STATUS) & HD_STATUS_HPD) ? "connected" : "not connected");
+    } else {
+        con_printf("L HDMI out: not in this bitstream\r\n");
+    }
+    con_printf("L scan CNN: %s\r\n", scan_cnn_trained() ? "trained weights loaded" : "no weights yet (scan_cnn_weights.h)");
 
     /* UART Lite FIFO 초기화 + 인터럽트 */
     Xil_Out32(LIFI_UARTLITE_BASE + UL_CTRL, UL_CTRL_RST_TX | UL_CTRL_RST_RX | UL_CTRL_INTR_EN);
@@ -900,6 +1043,7 @@ static void task_init(void *arg)
     xTaskCreate(task_display, "Display", 1536, NULL, 2, NULL);
     xTaskCreate(task_logger, "Logger", 2048, NULL, 1, &hLogger);
     xTaskCreate(task_monitor, "Monitor", 1024, NULL, 1, NULL);
+    xTaskCreate(task_scanai, "ScanAI", 2048, NULL, 2, &hScan);
     xTimerStart(tmrStats, 0);
     help();
     vTaskDelete(NULL);

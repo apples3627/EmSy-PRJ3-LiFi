@@ -36,6 +36,18 @@ set_property -dict { PACKAGE_PIN P16 IOSTANDARD LVCMOS33 } [get_ports {sw_btn_tr
 set_property -dict { PACKAGE_PIN K19 IOSTANDARD LVCMOS33 } [get_ports {sw_btn_tri_i[6]}]
 set_property -dict { PACKAGE_PIN Y16 IOSTANDARD LVCMOS33 } [get_ports {sw_btn_tri_i[7]}]
 
+## ---------- HDMI TX (J11): hdmi_scan_out, 640x480 60 Hz DVI ----------
+set_property -dict { PACKAGE_PIN H16 IOSTANDARD TMDS_33 } [get_ports hdmi_tx_clk_p]
+set_property -dict { PACKAGE_PIN H17 IOSTANDARD TMDS_33 } [get_ports hdmi_tx_clk_n]
+set_property -dict { PACKAGE_PIN D19 IOSTANDARD TMDS_33 } [get_ports {hdmi_tx_p[0]}]
+set_property -dict { PACKAGE_PIN D20 IOSTANDARD TMDS_33 } [get_ports {hdmi_tx_n[0]}]
+set_property -dict { PACKAGE_PIN C20 IOSTANDARD TMDS_33 } [get_ports {hdmi_tx_p[1]}]
+set_property -dict { PACKAGE_PIN B20 IOSTANDARD TMDS_33 } [get_ports {hdmi_tx_n[1]}]
+set_property -dict { PACKAGE_PIN B19 IOSTANDARD TMDS_33 } [get_ports {hdmi_tx_p[2]}]
+set_property -dict { PACKAGE_PIN A20 IOSTANDARD TMDS_33 } [get_ports {hdmi_tx_n[2]}]
+set_property -dict { PACKAGE_PIN E18 IOSTANDARD LVCMOS33 } [get_ports hdmi_tx_hpd]
+set_false_path -from [get_ports hdmi_tx_hpd]
+
 ## debug / LED / switch signals are slow and asynchronous
 set_false_path -to [get_ports {dbg[*] led_tri_o[*]}]
 set_false_path -from [get_ports {sw_btn_tri_i[*] uart_rxd}]

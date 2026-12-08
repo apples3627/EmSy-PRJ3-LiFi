@@ -158,6 +158,10 @@ class Viewer:
         self.canvas_img = self.canvas.create_image(0, 0, anchor="nw", image=self.big)
         self.img_label = ttk.Label(left, text="그림 대기 중", font=("TkDefaultFont", 11, "bold"))
         self.img_label.pack(pady=4)
+        # 스캔 지도 (Uno 스캐너 → LiFi → Zybo): G 줄이 오면 위 캔버스에 16x16 칸으로 그린다
+        self.scan_label = ttk.Label(left, text="", font=("TkDefaultFont", 12, "bold"), foreground="#c00000")
+        self.scan_label.pack()
+        self.scan_saved_tag = None
 
         # ---- 기준 그림(송신한 그림)과 비교 ----
         self.refs = lifi_ref.references()
@@ -376,7 +380,21 @@ class Viewer:
             else:
                 self.cap_lines.append(line)
             return
+        if kind == "G" and line[1:2] == " ":
+            self.on_scan(line)
+            return
+        if kind == "K" and line[1:2] == " ":
+            p = line.split()
+            if len(p) >= 6:
+                cls = int(p[2])
+                txt = (f"AI 분류: {p[4]}  {p[3]} %  (Zybo CNN {p[5]} us)" if cls >= 0
+                       else "AI 분류: 가중치 없음 (pc/scan_ml/export_weights.py → BOOT.BIN)")
+                self.scan_label.config(text=txt)
+                self.append(f"scan tag {p[1]}: {txt}")
+            return
         if kind == "I" and line[1:2] == " ":
+            self.canvas.delete("scan")
+            self.scan_label.config(text="")
             self.img = bytearray(IMG * 8)
             self.rows_seen.clear()
             self.img_label.config(text=f"그림 tag={line[2:]} 받는 중")
@@ -402,6 +420,36 @@ class Viewer:
             self.cap_lines = [line]
         else:
             self.append(line[2:] if line.startswith("L ") else line)
+
+    def on_scan(self, line):
+        """G tag n_done hex768: 16x16 ADC (FFF = 아직 안 잰 칸) -> 캔버스에 색 칸, 완성되면 CSV 저장."""
+        p = line.split()
+        if len(p) < 4 or len(p[3]) < 768:
+            return
+        tag, done, hx = p[1], int(p[2]), p[3]
+        vals = [int(hx[3 * i:3 * i + 3], 16) for i in range(256)]
+        ok = [v for v in vals if v <= 1023]
+        lo, hi = (min(ok), max(ok)) if ok else (0, 1)
+        span = (hi - lo) or 1
+        cs = IMG * SCALE / 16
+        c = self.canvas
+        c.delete("scan")
+        for i, v in enumerate(vals):
+            y, x = divmod(i, 16)
+            fill = "#555555" if v > 1023 else lifi_scan._color((v - lo) / span)
+            c.create_rectangle(x * cs, y * cs, (x + 1) * cs, (y + 1) * cs, fill=fill, outline="#222222", tags="scan")
+            if cs >= 24 and v <= 1023:
+                c.create_text(x * cs + cs / 2, y * cs + cs / 2, text=str(v), font=("TkDefaultFont", 7),
+                              fill="white" if (v - lo) / span < 0.5 else "black", tags="scan")
+        self.img_label.config(text=f"스캔 지도 tag={tag}  {done}/256 칸  ADC {lo}~{hi}")
+        if done == 256 and self.scan_saved_tag != tag:
+            self.scan_saved_tag = tag
+            path = os.path.join(self.logdir, time.strftime("zscan_%Y%m%d_%H%M%S.csv"))
+            with open(path, "w", encoding="utf-8") as fp:
+                fp.write("Y/X," + ",".join(str(i) for i in range(16)) + "\n")
+                for y in range(16):
+                    fp.write(f"{y}," + ",".join(str(v) for v in vals[16 * y:16 * y + 16]) + "\n")
+            self.append(f"scan map saved (LiFi 수신): {path}")
 
     def draw_row(self, row):
         data = self.img[row * 8:(row + 1) * 8]

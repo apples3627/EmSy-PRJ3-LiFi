@@ -93,6 +93,7 @@ static volatile uint8_t ui_rate = LIFI_RATE_DEFAULT;
 static volatile uint8_t cur_rate = LIFI_RATE_DEFAULT;
 static volatile uint8_t arq_on = 1;
 static volatile uint8_t midload_on;
+static volatile uint8_t uno_scan; /* 1: Uno가 스캐너(lifi_scan_uno) → 페이로드 = 16x16 스캔 지도 */
 static volatile uint8_t uno_ok, link_state; /* 0 수립 중, 1 송신 중, 2 휴지 */
 
 /* ------------------------------------------------------------------ 통계 블록 (lockStats) */
@@ -556,7 +557,9 @@ static void task_src(void *arg)
         xEventGroupClearBits(evLink, LNK_ZYBO_OK | LNK_UNO_OK | LNK_LOST);
         uint8_t st[4];
         uno_ok = (uno_status(st) == 0);
+        uno_scan = uno_ok && (st[1] & 0x80u);
         if (!uno_ok) logln("src: Uno not answering on I2C -> built-in test pattern");
+        else logln("src: Uno source = %s", uno_scan ? "16x16 scan map (lifi_scan_uno)" : "pictures (lifi_uno)");
         xEventGroupSetBits(evLink, LNK_UNO_OK);
 
         uint8_t rate = (cfg_rate_override < LIFI_RATE_COUNT) ? cfg_rate_override : ui_rate;
@@ -584,11 +587,14 @@ static void task_src(void *arg)
 
             uint8_t img = 0;
             if (uno_ok && uno_status(st) == 0) {
+                uno_scan = (st[1] & 0x80u) ? 1u : 0u;
                 img = st[2] & 0x7Fu;
                 uno_cmd(0x01, img); /* SELECT → Uno가 조각 0부터 준비 */
                 vTaskDelay(pdMS_TO_TICKS(20));
             }
             tag = (uint8_t)((tag + 1u) & 0x0Fu);
+            /* Zybo에 이번 그림의 종류를 먼저 알림 (UART 0.4 ms, 첫 빛 프레임보다 훨씬 빠름) */
+            link_send(LINK_IMG_KIND, (uint8_t)((((uno_ok && uno_scan) ? LIFI_KIND_SCAN : LIFI_KIND_BITMAP) << 4) | tag));
             link_state = 1;
             int lost = 0;
             for (uint8_t idx = 0; idx < LIFI_FRAMES_PER_IMG && !lost; idx++) {

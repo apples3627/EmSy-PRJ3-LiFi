@@ -65,7 +65,14 @@ enum link_type {
     LINK_SET_RATE = 0x22, /* Z->N  ARG = 속도 코드, 0xFF = 가변저항 사용 */
     LINK_SET_TEST = 0x23, /* Z->N  레이저 시험: 0 데이터, 255 계속 켬, 254 계속 끔, 1..253 깜빡임 Hz */
     LINK_IMG_DONE = 0x30, /* N->Z  ARG = tag, 그림 1장 송신 완료(정보용) */
+    LINK_IMG_KIND = 0x31, /* N->Z  ARG = (kind<<4)|tag, 그림 첫 조각 전에 보냄: 0 그림 64x64 1bpp, 1 스캔 지도 */
 };
+
+/* 페이로드 종류 (LINK_IMG_KIND) */
+#define LIFI_KIND_BITMAP 0u /* 64x64 흑백 1bpp (512 B) */
+#define LIFI_KIND_SCAN 1u   /* Uno 스캐너 16x16 uint16 LE (512 B), 조각 idx = 스캔 행, 0xFFFF = 아직 안 잰 칸 */
+#define LIFI_SCAN_N 16u
+#define LIFI_SCAN_NONE 0xFFFFu
 
 #define LIFI_WINDOW_MAX 8u
 #define LIFI_WINDOW_DEFAULT 4u

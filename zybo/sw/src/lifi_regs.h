@@ -70,6 +70,20 @@
 #define RX_CAP_DATA 0x1000U
 #define RX_ID_VALUE 0x4C494649U /* 'LIFI' */
 
+/* ---- HDMI 출력 (zybo/rtl/hdmi_scan_out.v), 주소는 lifi_addrmap.h 의 LIFI_HDMI_BASE ---- */
+#define HD_ID 0x000U
+#define HD_ID_VALUE 0x48444D49U /* 'HDMI' */
+#define HD_CTRL 0x004U
+#define HD_CTRL_EN (1U << 0)
+#define HD_CTRL_BARS (1U << 1)
+#define HD_STATUS 0x008U /* [0] HPD [1] MMCM locked [31:16] 프레임 수 */
+#define HD_STATUS_HPD (1U << 0)
+#define HD_STATUS_LOCKED (1U << 1)
+#define HD_CLASS_RGB 0x00CU
+#define HD_CONF 0x010U
+#define HD_CELL 0x400U /* 256 x RGB444 */
+#define HD_BMP 0x800U  /* 128 워드, 64x64 1bpp */
+
 /* ---- AXI UART Lite ---- */
 #define UL_RX_FIFO 0x0U
 #define UL_TX_FIFO 0x4U
