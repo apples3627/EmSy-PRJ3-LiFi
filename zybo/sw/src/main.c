@@ -916,6 +916,7 @@ static void help(void)
     con_printf("L           hdmi on|off|bar  (HDMI 640x480: scan map / picture / class)\r\n");
     con_printf("L           scan once|loop|stop  servo A B (deg 0..180, D5 D6)  (Uno scanner via Nucleo)\r\n");
     con_printf("L           linktest (UART Zybo-Nucleo + SPI Nucleo-Uno)  ai auto|CLASS (fix AI output)\r\n");
+    con_printf("L           range A0 A1 B0 B1  (scan range deg: D5 start end, D6 start end)\r\n");
 }
 
 static void do_command(char *line)
@@ -1033,6 +1034,21 @@ static void do_command(char *line)
                 g_ai_fix = k;
                 log_msg("ai: output fixed to %s (CNN result still sent as cnn=)", a1);
             }
+        }
+    } else if (!strcmp(cmd, "range")) {
+        /* 스캔 범위: range A0 A1 B0 B1 (도, D5 시작 끝, D6 시작 끝) -> Nucleo -> SPI -> Uno */
+        int r4[4];
+        if (sscanf(line, "%*s %d %d %d %d", &r4[0], &r4[1], &r4[2], &r4[3]) != 4) {
+            log_msg("range: A0 A1 B0 B1 (deg 0..180, D5 start end, D6 start end)");
+        } else {
+            static const uint8_t ty[4] = {LINK_RANGE_A0, LINK_RANGE_A1, LINK_RANGE_B0, LINK_RANGE_B1};
+            for (int i = 0; i < 4; i++) {
+                r4[i] = r4[i] < 0 ? 0 : r4[i] > 180 ? 180 : r4[i];
+                m.type = ty[i];
+                m.arg = (uint8_t)r4[i];
+                xQueueSend(qAck, &m, 0);
+            }
+            log_msg("range D5 %d..%d deg, D6 %d..%d deg -> Nucleo -> Uno (next scan)", r4[0], r4[1], r4[2], r4[3]);
         }
     } else if (!strcmp(cmd, "servo") && n >= 3) {
         /* PC 각도 슬라이더: servo A B (도, 0..180) -> Nucleo -> SPI -> Uno D5/D6 */

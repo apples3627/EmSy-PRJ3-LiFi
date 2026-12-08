@@ -58,6 +58,10 @@ static uint16_t cell_time_ms = 100;
 static bool fullRange = true;
 static const int FULL_MIN_US = 500;
 static const int FULL_MAX_US = 2500;
+// Scan range in full-range mode (PC "range A0 A1 B0 B1", degrees): grid column 0..15 maps
+// rangeA0..rangeA1 on D5, row 0..15 maps rangeB0..rangeB1 on D6. Default 0..180 both.
+static uint8_t rangeA0 = 0, rangeA1 = 180, rangeB0 = 0, rangeB1 = 180;
+static int degToUs(int deg) { return FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * deg / 180); }
 // 8-bit map (ADC / 4, 0xFF = not measured yet): 256 B instead of 512 B. With 512 B the RAM left for
 // FreeRTOS was too small and the scheduler could not create its timer task (sketch stopped at boot).
 // USB X,Y,ADC lines keep the full 10-bit value; the Nucleo/LiFi map sends v*4+2 (+-2 ADC).
@@ -184,15 +188,15 @@ static void center() {
     manualPose = false;
 }
 
-static int fullPulse(int i) {
-    return FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * i / (GRID - 1));
+static int fullPulse(int i, uint8_t d0, uint8_t d1) {
+    return degToUs(d0 + (int)(((long)d1 - d0) * i / (GRID - 1)));
 }
 
 static void goto_cell(int col, int row) {
     manualPose = false;
     if (fullRange) {
-        if (col != cur_col) servoWriteA(us_a = fullPulse(col));
-        if (row != cur_row) servoWriteB(us_b = fullPulse(row));
+        if (col != cur_col) servoWriteA(us_a = fullPulse(col, rangeA0, rangeA1));
+        if (row != cur_row) servoWriteB(us_b = fullPulse(row, rangeB0, rangeB1));
     } else if (cornersCalibrated) {
         if (col != cur_col || row != cur_row) {
             us_a = interpolateCorners(&ServoPose::a, col, row);
@@ -412,7 +416,17 @@ static void scan_once() {
     RegisterSerial.println(TANK_SIDE_CM);
     RegisterSerial.print(F("Laser height (cm): "));
     RegisterSerial.println(LASER_HEIGHT_CM);
-    if (fullRange) RegisterSerial.println(F("Range: full 180 x 180 deg (D5/D6 500..2500 us)"));
+    if (fullRange) {
+        RegisterSerial.print(F("Range: D5 "));
+        RegisterSerial.print(rangeA0);
+        RegisterSerial.print(F(".."));
+        RegisterSerial.print(rangeA1);
+        RegisterSerial.print(F(" deg, D6 "));
+        RegisterSerial.print(rangeB0);
+        RegisterSerial.print(F(".."));
+        RegisterSerial.print(rangeB1);
+        RegisterSerial.println(F(" deg (500..2500 us = 0..180)"));
+    }
     else if (cornersCalibrated) reportCornerCalibration();
     else reportServoACalibration();
     RegisterSerial.print(F("Cell period: "));
@@ -715,8 +729,8 @@ static void applicationTask(void *) {
             if (db > 180) db = 180;
             // Move gradually (servoSlew below): a 150 deg jump of two servos at once draws a current
             // spike that can sag the shared 5 V (laser/LiFi link). ~1.8 deg per tick, 180 deg in ~1.5 s.
-            slewA = FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * da / 180);
-            slewB = FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * db / 180);
+            slewA = degToUs(da);
+            slewB = degToUs(db);
             slewing = true;
             cur_col = cur_row = -1;
             manualPose = true;
@@ -725,6 +739,24 @@ static void applicationTask(void *) {
             RegisterSerial.print(F(" deg D6 "));
             RegisterSerial.print(db);
             RegisterSerial.println(F(" deg"));
+        }
+        if (linkRangeReq) {  // PC scan range, used from the next scan
+            ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+                rangeA0 = min(linkRange[0], (uint8_t)180);
+                rangeA1 = min(linkRange[1], (uint8_t)180);
+                rangeB0 = min(linkRange[2], (uint8_t)180);
+                rangeB1 = min(linkRange[3], (uint8_t)180);
+                linkRangeReq = 0;
+            }
+            fullRange = true;
+            RegisterSerial.print(F("PC: scan range D5 "));
+            RegisterSerial.print(rangeA0);
+            RegisterSerial.print(F(".."));
+            RegisterSerial.print(rangeA1);
+            RegisterSerial.print(F(" D6 "));
+            RegisterSerial.print(rangeB0);
+            RegisterSerial.print(F(".."));
+            RegisterSerial.println(rangeB1);
         }
         if (slewing) servoSlew();
         uint8_t req = linkTakeScanReq();

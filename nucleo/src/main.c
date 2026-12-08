@@ -102,6 +102,7 @@ static volatile uint8_t uno_i2c; /* 1: Uno가 I2C 상태에 응답 (없으면 SP
 /* PC 각도 슬라이더 (Zybo LINK_SERVO_A/B) → Source 태스크가 SPI로 Uno에 전달 */
 static volatile uint8_t servo_a = 90, servo_b = 90, servo_req;
 static volatile uint8_t ping_id, ping_req; /* Zybo 연결 점검 (LINK_PING) / 콘솔 linktest */
+static volatile uint8_t scan_range[4] = {0, 180, 0, 180}, range_req; /* 스캔 범위 D5 A0 A1, D6 B0 B1 (도) */
 
 /* ------------------------------------------------------------------ 통계 블록 (lockStats) */
 typedef struct {
@@ -347,6 +348,13 @@ static void task_linkrx(void *arg)
                 ping_id = a;
                 ping_req = 1;
                 break;
+            case LINK_RANGE_A0:
+            case LINK_RANGE_A1:
+            case LINK_RANGE_B0:
+            case LINK_RANGE_B1:
+                scan_range[t - LINK_RANGE_A0] = (a > 180u) ? 180u : a;
+                if (t == LINK_RANGE_B1) range_req = 1;
+                break;
             case LINK_SERVO_A:
                 servo_a = (a > 180u) ? 180u : a;
                 break;
@@ -512,13 +520,14 @@ static int uno_cmd(uint8_t cmd, uint8_t arg)
 /* Uno SPI 조각 한 번 읽기 (35 B). MOSI 0 = 0x80|idx (이 행을 이번 조각으로 보내 달라, 스캐너 Uno),
  * MOSI 1 = 0x40|a (스캔 명령, 없으면 0). MISO 0 = 0x5A 그림 Uno / 0x5B 스캔 Uno.
  * 반환: 0 정상 (out, *mark), -1 실패 (*mark = 받은 첫 바이트) */
-static int uno_spi_chunk_ex(uint8_t idx, uint8_t cmd, uint8_t p2, uint8_t p3, uint8_t out[32], uint8_t *mark)
+static int uno_spi_chunk_p(uint8_t idx, uint8_t cmd, const uint8_t *par, unsigned npar, uint8_t out[32], uint8_t *mark)
 {
     uint8_t b[35];
     spi2_select(1);
     delay_us(80);
     for (unsigned i = 0; i < sizeof b; i++) {
-        b[i] = spi2_xfer(i == 0 ? (uint8_t)(0x80u | idx) : i == 1 ? cmd : i == 2 ? p2 : i == 3 ? p3 : 0x00u);
+        uint8_t tx = (i == 0) ? (uint8_t)(0x80u | idx) : (i == 1) ? cmd : (i - 2u < npar) ? par[i - 2u] : 0x00u;
+        b[i] = spi2_xfer(tx);
         delay_us(60); /* Uno ISR이 다음 바이트를 SPDR에 넣을 시간 */
     }
     spi2_select(0);
@@ -534,7 +543,7 @@ static int uno_spi_chunk_ex(uint8_t idx, uint8_t cmd, uint8_t p2, uint8_t p3, ui
 
 static int uno_spi_chunk(uint8_t idx, uint8_t cmd, uint8_t out[32], uint8_t *mark)
 {
-    return uno_spi_chunk_ex(idx, cmd, 0, 0, out, mark);
+    return uno_spi_chunk_p(idx, cmd, NULL, 0, out, mark);
 }
 
 /* Uno 찾기: I2C 상태가 있으면 I2C+SPI, 없으면 SPI 조각 0이 읽히는지로 (I2C 선 없이 SPI만 연결) */
@@ -565,8 +574,8 @@ static void uno_forward_servo_req(void)
         logln("servo: Uno not answering, dropped");
         return;
     }
-    uint8_t mark; /* MOSI 1 = 0x48 각도 명령, 2 = D5 도, 3 = D6 도 */
-    uno_spi_chunk_ex(0, 0x48u, servo_a, servo_b, NULL, &mark);
+    uint8_t mark, par[2] = {servo_a, servo_b}; /* MOSI 1 = 0x48 각도 명령, 2 = D5 도, 3 = D6 도 */
+    uno_spi_chunk_p(0, 0x48u, par, 2, NULL, &mark);
     logln("servo: D5 %u deg, D6 %u deg -> Uno (SPI)", servo_a, servo_b);
 }
 
@@ -599,9 +608,25 @@ static void uno_link_test(void)
     }
 }
 
+/* 스캔 범위를 Uno에 전달: MOSI 1 = 0x49, 2..5 = D5 시작, D5 끝, D6 시작, D6 끝 (도) */
+static void uno_forward_range_req(void)
+{
+    if (!range_req) return;
+    range_req = 0;
+    if (!uno_ok) uno_probe();
+    if (!uno_ok) {
+        logln("range: Uno not answering, dropped");
+        return;
+    }
+    uint8_t mark, par[4] = {scan_range[0], scan_range[1], scan_range[2], scan_range[3]};
+    uno_spi_chunk_p(0, 0x49u, par, 4, NULL, &mark);
+    logln("range: D5 %u..%u deg, D6 %u..%u deg -> Uno (SPI)", par[0], par[1], par[2], par[3]);
+}
+
 static void uno_forward_scan_req(void)
 {
     uno_link_test();
+    uno_forward_range_req(); /* 범위를 스캔 명령보다 먼저 보낸다 */
     uno_forward_servo_req();
     uint8_t r = scan_req;
     if (r == SCAN_REQ_NONE) return;
@@ -823,6 +848,16 @@ static void task_ui(void *arg)
                 } else if (len >= 8 && memcmp(line, "linktest", 8) == 0) {
                     ping_id = 0;
                     ping_req = 1;
+                } else if (len >= 5 && memcmp(line, "range", 5) == 0) { /* range A0 A1 B0 B1 (도) */
+                    const char *q = line + 5;
+                    unsigned v[4] = {0, 180, 0, 180};
+                    for (int k = 0; k < 4; k++) {
+                        while (*q == ' ') q++;
+                        if (*q >= '0' && *q <= '9') v[k] = 0;
+                        while (*q >= '0' && *q <= '9') v[k] = v[k] * 10u + (unsigned)(*q++ - '0');
+                        scan_range[k] = (uint8_t)(v[k] > 180u ? 180u : v[k]);
+                    }
+                    range_req = 1;
                 } else if (len >= 5 && memcmp(line, "servo", 5) == 0) { /* servo A B (도) */
                     const char *q = line + 5;
                     unsigned v[2] = {0, 0};
@@ -841,7 +876,7 @@ static void task_ui(void *arg)
                     else if (memcmp(a, "stop", 4) == 0) scan_req = 0;
                     else logln("scan: once | loop | stop");
                 } else if (len) {
-                    logln("commands: laser data | laser on | laser off | laser HZ (1..2000) | scan once|loop|stop | servo A B | linktest");
+                    logln("commands: laser data | laser on | laser off | laser HZ (1..2000) | scan once|loop|stop | servo A B | range A0 A1 B0 B1 | linktest");
                 }
                 len = 0;
             }

@@ -68,6 +68,10 @@ enum link_type {
     LINK_SERVO_A = 0x25,  /* Z->N  Uno D5 서보 각도 0..180 (다음 LINK_SERVO_B 와 함께 적용) */
     LINK_SERVO_B = 0x26,  /* Z->N  Uno D6 서보 각도 0..180 → Nucleo가 SPI로 (A, B) 전달 */
     LINK_PING = 0x27,     /* Z->N  연결 점검 ARG = id → Nucleo가 PONG + SPI 점검 결과로 답함 */
+    LINK_RANGE_A0 = 0x28, /* Z->N  스캔 범위 D5 시작 각도 0..180 */
+    LINK_RANGE_A1 = 0x29, /* Z->N  스캔 범위 D5 끝 각도 */
+    LINK_RANGE_B0 = 0x2A, /* Z->N  스캔 범위 D6 시작 각도 */
+    LINK_RANGE_B1 = 0x2B, /* Z->N  스캔 범위 D6 끝 각도 → 받으면 Nucleo가 SPI로 네 값을 Uno에 전달 */
     LINK_IMG_DONE = 0x30, /* N->Z  ARG = tag, 그림 1장 송신 완료(정보용) */
     LINK_IMG_KIND = 0x31, /* N->Z  ARG = (kind<<4)|tag, 그림 첫 조각 전에 보냄: 0 그림 64x64 1bpp, 1 스캔 지도 */
     LINK_PONG = 0x32,     /* N->Z  ARG = PING id (UART 양방향 정상) */

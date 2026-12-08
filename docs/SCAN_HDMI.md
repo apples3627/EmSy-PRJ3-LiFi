@@ -101,6 +101,7 @@ PC 뷰어 --USB-UART--> Zybo PS 콘솔 "scan once|loop|stop"
 | `hdmi on` / `off` / `bar` | 뷰어 입력창 | HDMI 켬 / 검정 / 색 막대 시험 화면 (모니터 연결 확인용) |
 | `linktest` | Zybo 콘솔 (뷰어 "연결 점검" 버튼), Nucleo 콘솔도 됨 | Zybo → Nucleo PING(0x27, UART) → Nucleo가 PONG(0x32)과 Uno SPI 16조각 읽기 결과(0x33)를 보냄. 로그: `linktest: UART Zybo<->Nucleo OK (… ms)`, `linktest: SPI Nucleo<->Uno OK: 16/16 chunks ok, scanner Uno (0x5B)`. 2초 안에 PONG이 없으면 `UART FAIL` |
 | `ai car` / `ai auto` | Zybo 콘솔 (뷰어 "car 고정" / "모델 결과") | AI 출력 고정. **기본은 `car` 고정**(현재 가중치는 항상 empty로 나와, 시연 구성에 맞춰 출력만 고정). 고정 중에도 `K` 줄 끝 `cnn=이름:확률`로 실제 CNN 결과를 보내고, 뷰어는 "출력 고정 (CNN 결과 …)"으로 함께 표시한다 |
+| `range A0 A1 B0 B1` | Zybo 콘솔 (뷰어 "스캔 범위" 칸), Nucleo 콘솔도 됨 | 1회·연속 스캔 범위(도). D5는 A0→A1, D6은 B0→B1을 16칸으로 나눈다(기본 0~180). Zybo `LINK_RANGE_A0..B1`(0x28~0x2B) → Nucleo → SPI MOSI `0x49, A0, A1, B0, B1` → Uno. 다음 스캔부터 적용, Uno를 껐다 켜면 0~180으로 돌아간다 |
 | `servo A B` | Zybo 콘솔 (뷰어 서보 각도 슬라이더), Nucleo 콘솔도 됨 | Uno D5·D6 각도(0~180도 → 500~2500 µs). Zybo `LINK_SERVO_A/B`(0x25/0x26) → Nucleo → SPI MOSI `0x48, A, B` → Uno. 스캔 중이면 스캔이 끝난 뒤 적용 |
 | `scan once` / `loop` / `stop` | Zybo 콘솔 (뷰어 스캔 버튼), Nucleo 콘솔도 됨 | Uno에 스캔 1회 / 연속 / 정지 요청 (Zybo → Nucleo `LINK_SCAN_CMD` → I2C `05 a`) |
 
@@ -111,7 +112,7 @@ Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 
 | 위치 | 내용 |
 |---|---|
 | 왼쪽 위 | 광통신으로 받은 16×16 지도 (칸마다 ADC 값, 회색 = 아직 안 받은/안 잰 칸) + 받은 칸 진행 막대 |
-| 왼쪽 가운데 | 스캔 제어 버튼 1회 / 연속 / 정지, 서보 각도 슬라이더 D5 가로 / D6 세로 (0~180도, 놓으면 전송, 90/90·0/0·180/180 버튼) |
+| 왼쪽 가운데 | 스캔 제어 버튼 1회 / 연속 / 정지, 스캔 범위 D5·D6 시작/끝 각도 + "전체 0~180"·"가운데 45~135"·"가운데 60~120"·"범위 적용" |
 | 왼쪽 아래 | Zybo AI 추론 결과: 클래스 이름(HDMI와 같은 클래스 색), 확률·추론 시간, 클래스별 확률 막대, HDMI 상태, 최근 추론 목록, 광통신 링크 통계 |
 | 오른쪽 | 수광 값 실시간, 레이저 시험, 통계 그래프, 로그, 명령 입력창 (이전과 같음) |
 

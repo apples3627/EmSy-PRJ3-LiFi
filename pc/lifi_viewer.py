@@ -211,26 +211,26 @@ class Viewer:
         ttk.Label(scanrow, text=f"스캔 제어 ({via})").pack(side="left")
         for label, kind in [("1회", "once"), ("연속", "loop"), ("정지", "stop")]:
             ttk.Button(scanrow, text=label, command=lambda k=kind: self.scan_ctl(k)).pack(side="left", padx=1)
-        # ---- 서보 각도 (D5 가로 / D6 세로, 0~180도): 슬라이더를 놓으면 Zybo → Nucleo → Uno 로 보냄 ----
-        servo = ttk.LabelFrame(left, text="서보 각도 (스캔 중이 아닐 때 적용)", padding=4)
-        servo.pack(fill="x", pady=(0, 4))
-        self.servo_vars = []
+        # ---- 스캔 범위 (D5 가로 / D6 세로, 도): 1회·연속 스캔이 이 범위를 16칸으로 나눠 움직임 ----
+        rng = ttk.LabelFrame(left, text="스캔 범위 (도, 0~180) — 다음 스캔부터 적용", padding=4)
+        rng.pack(fill="x", pady=(0, 4))
+        self.range_vars = []
         for name in ("D5 가로", "D6 세로"):
-            row = ttk.Frame(servo)
+            row = ttk.Frame(rng)
             row.pack(fill="x")
             ttk.Label(row, text=name, width=7).pack(side="left")
-            var = tk.IntVar(value=90)
-            sc = tk.Scale(row, from_=0, to=180, orient="horizontal", variable=var, length=MAP_PX - 120,
-                          showvalue=True, resolution=1)
-            sc.pack(side="left")
-            sc.bind("<ButtonRelease-1>", lambda _e: self.servo_send())
-            ttk.Label(row, text="도").pack(side="left")
-            self.servo_vars.append(var)
-        brow = ttk.Frame(servo)
-        brow.pack(fill="x")
-        for label, a, b in [("가운데 90/90", 90, 90), ("0/0", 0, 0), ("180/180", 180, 180)]:
-            ttk.Button(brow, text=label, command=lambda a=a, b=b: self.servo_set(a, b)).pack(side="left", padx=1)
-        ttk.Button(brow, text="보내기", command=self.servo_send).pack(side="right", padx=1)
+            for lab, init in (("시작", 0), ("끝", 180)):
+                ttk.Label(row, text=lab).pack(side="left", padx=(6, 1))
+                var = tk.IntVar(value=init)
+                ttk.Spinbox(row, from_=0, to=180, increment=5, width=5, textvariable=var).pack(side="left")
+                self.range_vars.append(var)
+            ttk.Label(row, text="도").pack(side="left", padx=2)
+        brow = ttk.Frame(rng)
+        brow.pack(fill="x", pady=(2, 0))
+        for label, r in [("전체 0~180", (0, 180, 0, 180)), ("가운데 45~135", (45, 135, 45, 135)),
+                         ("가운데 60~120", (60, 120, 60, 120))]:
+            ttk.Button(brow, text=label, command=lambda r=r: self.range_set(r)).pack(side="left", padx=1)
+        ttk.Button(brow, text="범위 적용", command=self.range_send).pack(side="right", padx=1)
 
         # ---- Zybo CNN 추론 결과 (K 줄) ----
         ai = ttk.LabelFrame(left, text="Zybo AI 추론 결과 (PS CNN)", padding=6)
@@ -339,20 +339,22 @@ class Viewer:
         else:
             self.send(f"scan {kind}")
 
-    def servo_set(self, a, b):
-        self.servo_vars[0].set(a)
-        self.servo_vars[1].set(b)
-        self.servo_send()
+    def range_set(self, r):
+        for var, v in zip(self.range_vars, r):
+            var.set(v)
+        self.range_send()
 
-    def servo_send(self):
-        """D5/D6 각도 → Zybo "servo A B" (Nucleo → SPI → Uno). --uno 직접이면 펄스 us 로 "u A B"."""
-        a, b = (max(0, min(180, int(v.get()))) for v in self.servo_vars)
+    def range_send(self):
+        """스캔 범위 → Zybo "range A0 A1 B0 B1" (Nucleo → SPI → Uno, 다음 스캔부터)."""
+        try:
+            r = [max(0, min(180, int(v.get()))) for v in self.range_vars]
+        except (tk.TclError, ValueError):
+            self.append("스캔 범위: 0~180 숫자를 넣어야 한다")
+            return
         if self.uno:
-            us = lambda d: 500 + d * 2000 // 180  # noqa: E731
-            self.append(f"> [uno] u {us(a)} {us(b)}")
-            self.uno.write(f"u {us(a)} {us(b)}")
-        else:
-            self.send(f"servo {a} {b}")
+            self.append("스캔 범위는 Zybo 경로로만 보낸다 (--uno 시험 모드에서는 Uno 시리얼 w/u 사용)")
+            return
+        self.send("range {} {} {} {}".format(*r))
 
     def send_cmd(self, _evt=None):
         text = self.cmd.get().strip()
