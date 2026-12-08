@@ -669,8 +669,12 @@ static void task_scanai(void *arg)
         XTime_GetTime(&t1);
         unsigned us = (unsigned)((t1 - t0) / (COUNTS_PER_SECOND / 1000000U));
         if (xSemaphoreTake(mtxConsole, pdMS_TO_TICKS(50)) == pdTRUE) {
-            char b[64];
-            snprintf(b, sizeof b, "K %d %d %u %s %u\r\n", tag, r.cls, r.conf_pct, scan_cnn_class_name(r.cls), us);
+            /* K tag cls conf% name us [name=prob% ...]  (뒤 항목은 클래스별 확률, 뷰어 막대용) */
+            char b[200];
+            int n = snprintf(b, sizeof b, "K %d %d %u %s %u", tag, r.cls, r.conf_pct, scan_cnn_class_name(r.cls), us);
+            for (int k = 0; r.cls >= 0 && k < r.n_classes && n < (int)sizeof b - 24; k++)
+                n += snprintf(b + n, sizeof b - (size_t)n, " %s=%u", scan_cnn_class_name(k), r.prob_pct[k]);
+            snprintf(b + n, sizeof b - (size_t)n, "\r\n");
             con_write(b);
             xSemaphoreGive(mtxConsole);
         }

@@ -165,7 +165,9 @@ int scan_cnn_run(const uint16_t map[16][16], scan_result_t *r)
         if (s > r->logits[best]) best = k;
     }
     float sum = 0.0f;
-    for (int k = 0; k < SCAN_CNN_CLASSES; k++) sum += exp_neg(r->logits[k] - r->logits[best]);
+    float e[SCAN_CNN_CLASSES];
+    for (int k = 0; k < SCAN_CNN_CLASSES; k++) sum += (e[k] = exp_neg(r->logits[k] - r->logits[best]));
+    for (int k = 0; k < SCAN_CNN_CLASSES; k++) r->prob_pct[k] = (unsigned)(100.0f * e[k] / sum + 0.5f);
     r->cls = best;
     r->conf_pct = (unsigned)(100.0f / sum + 0.5f);
     return 0;

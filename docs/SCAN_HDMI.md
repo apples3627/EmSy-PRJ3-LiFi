@@ -16,7 +16,7 @@ Uno (서보 2 + 레이저 D8 + DM2007 A0) --SPI/I2C--> Nucleo --레이저 LiFi--
 | Nucleo | `nucleo/src/main.c`, `common/lifi_proto.h` | I2C 상태 `st[1]` bit7로 스캐너 인식 → 그림마다 `LINK_IMG_KIND`(0x31)로 종류 알림. 전송 경로는 그대로 (512 B = 16 프레임) |
 | Zybo PS | `zybo/sw/src/main.c`, `scan_cnn.c/.h`, `scan_cnn_weights.h` | 지도 조립, `G` 줄 출력, ScanAI 태스크(CNN 추론 → `K` 줄), HDMI 메모리 갱신, `hdmi` 명령 |
 | Zybo PL | `zybo/rtl/hdmi_scan_out.v`, `vivado/build_hw.tcl`, `constraints/zybo_z7_lifi.xdc` | HDMI TX(자체 MMCM 25/125 MHz, TMDS 인코더, OSERDES 10:1), AXI 주소 0x43C1_0000 |
-| PC | `pc/lifi_viewer.py`, `pc/scan_ml/` | 뷰어가 `G`(지도)·`K`(분류) 표시, 지도 완성 시 `logs/zscan_*.csv`. 학습·가중치 변환 스크립트 |
+| PC | `pc/lifi_viewer.py`, `pc/scan_ml/` | 뷰어 = 스캔 AI 화면: `G`(광통신으로 받은 지도)·`K`(추론 결과, 클래스별 확률 막대, 최근 목록) 표시, 스캔 버튼. 지도 완성 시 `logs/zscan_*.csv`, 추론마다 `logs/ai_*.csv`. 학습·가중치 변환 스크립트 |
 
 ## 2. 배선 (Uno 스캐너)
 
@@ -86,13 +86,24 @@ Nucleo 경유일 때 요청은 Nucleo Source 태스크가 다음 조각을 읽�
 | 줄 / 명령 | 형식 | 의미 |
 |---|---|---|
 | `G` | `G tag 완료칸수 hex768` | 16×16 ADC, 행 우선, 칸마다 16진 3자리, `FFF` = 아직 안 잰 칸 |
-| `K` | `K tag cls 확률% 이름 추론µs` | CNN 결과. `cls = -1`은 가중치 없음 |
+| `K` | `K tag cls 확률% 이름 추론µs [이름=확률% ...]` | CNN 결과. `cls = -1`은 가중치 없음. 뒤 항목은 클래스별 확률 (예: `car=47 empty=53`) |
 | `hdmi on` / `off` / `bar` | 뷰어 입력창 | HDMI 켬 / 검정 / 색 막대 시험 화면 (모니터 연결 확인용) |
 | `scan once` / `loop` / `stop` | Nucleo 콘솔 (뷰어 스캔 버튼) | Uno에 스캔 1회 / 연속 / 정지 요청 (I2C `05 a`) |
 
 Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 `l`(연속 스캔 켬/끔), `L`(연속 스캔 켬), `n`(Nucleo 읽기 횟수)이다. 연속 스캔 중에는 `x` 외 입력을 버린다.
 
-## 6. HDMI 화면 (640×480, 60 Hz)
+## 6. PC 뷰어 화면
+
+| 위치 | 내용 |
+|---|---|
+| 왼쪽 위 | 광통신으로 받은 16×16 지도 (칸마다 ADC 값, 회색 = 아직 안 받은/안 잰 칸) + 받은 칸 진행 막대 |
+| 왼쪽 가운데 | 스캔 제어 버튼 1회 / 연속 / 정지 |
+| 왼쪽 아래 | Zybo AI 추론 결과: 클래스 이름(HDMI와 같은 클래스 색), 확률·추론 시간, 클래스별 확률 막대, HDMI 상태, 최근 추론 목록, 광통신 링크 통계 |
+| 오른쪽 | 수광 값 실시간, 레이저 시험, 통계 그래프, 로그, 명령 입력창 (이전과 같음) |
+
+추론은 HDMI와 상관없이 Zybo ScanAI 태스크가 지도 완성 때마다 하고, 결과(`K` 줄)는 항상 PC로 보낸다. HDMI 모니터가 없거나 HDMI가 없는 비트스트림이어도 PC 뷰어에는 결과가 나온다. 예전 그림(64×64 비트맵) 비교 화면은 없앴다. 스캐너가 아닌 Uno가 그림을 보내면 지도 아래에 안내 문구만 나온다.
+
+## 7. HDMI 화면 (640×480, 60 Hz)
 
 | 위치 | 내용 |
 |---|---|
@@ -108,7 +119,7 @@ Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 
 3. 모니터의 입력 소스가 HDMI인지 확인한다.
 4. 이 HDMI 출력은 25.0 MHz 픽셀 클럭을 쓴다. 표준 값 25.175 MHz와 조금 달라 일부 모니터가 받지 못할 수 있다.
 
-## 7. 검증 범위
+## 8. 검증 범위
 
 | 항목 | 방법 | 결과 |
 |---|---|---|
@@ -120,5 +131,5 @@ Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 
 | CNN C 추론 | `export_weights.py --check`, 무작위 모델 | PyTorch 대비 로짓 차이 4×10⁻⁷ |
 | 받은 int8 가중치 + ROI 전처리 | `export_weights.py ~/Desktop/weight --check` | C = numpy (3.7×10⁻⁷), onnxruntime과 분류 일치 |
 | 스캔 제어 | Uno 컴파일(플래시 65 %, RAM 871 B), Nucleo `make` | 통과 (보드 동작은 미검증) |
-| 뷰어 | 가짜 `G`/`K` 로그를 `--replay` | 지도 표시, `zscan_*.csv` 저장 |
+| 뷰어 | 가짜 `G`/`K`/HDMI 로그를 `--replay` | 지도·진행 막대, 추론 상자·확률 막대·최근 목록, HDMI 상태 표시, `zscan_*.csv`·`ai_*.csv` 저장 |
 | **미검증** | Vivado 합성·배치, 실제 모니터 출력, 보드 3개 연동 | 보드에서 확인 필요 |

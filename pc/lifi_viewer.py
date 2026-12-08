@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""LiFi 수신 뷰어 — Zybo 콘솔(PS UART1, 921600 bps)을 읽어 그림·통계를 보여 준다.
+"""LiFi 스캔 AI 뷰어 — Zybo 콘솔(PS UART1, 921600 bps)을 읽어
+레이저 광통신으로 받은 16x16 스캔 지도와 Zybo CNN 추론 결과, 링크 통계를 보여 준다.
+(HDMI 모니터가 없어도 추론 결과는 여기에 나온다.)
 
     pip install pyserial
     python pc/lifi_viewer.py --zybo COM5                 # Windows
@@ -8,10 +10,10 @@
     python pc/lifi_viewer.py --zybo COM5 --nucleo COM7   # 스캔 시작 버튼: Nucleo 경유 (I2C → Uno)
     python pc/lifi_viewer.py --zybo COM5 --uno COM8      # 스캔 시작 버튼: Uno USB 직접
 
-Zybo 콘솔 줄 형식 (docs/PROTOCOL.md):
-    I tag            새 그림 시작
-    R row 16hex      64x64 그림의 한 줄 (8 B)
-    D tag ms         그림 완성, 걸린 시간
+Zybo 콘솔 줄 형식 (docs/PROTOCOL.md, docs/SCAN_HDMI.md):
+    G tag n hex768   스캔 지도 16x16 (칸마다 16진 3자리, FFF = 아직 안 잰 칸)
+    K tag cls conf name us [name=prob ...]   CNN 추론 결과 (cls -1 = 가중치 없음)
+    I / R / D        그림(비트맵) 모드 줄: 이 뷰어에서는 표시하지 않음 (스캐너 Uno가 아닐 때)
     S k=v ...        1초 통계
     L text           로그
     C n 16x4hex, CE  캡처 덤프 (cap 명령) → captures/ 에 저장, train_perceptron.py 입력
@@ -33,13 +35,13 @@ try:
 except ImportError:  # --replay 는 pyserial 없이도 된다
     serial = None
 
-IMG = 64
-SCALE = 5      # 받은 그림
-SCALE_S = 3    # 기준 그림 / 비교 그림
+CELL = 22               # 스캔 지도 한 칸 (px)
+MAP_PX = 16 * CELL
+# Zybo scan_class_rgb() 와 같은 클래스 색 (HDMI 화면과 같게)
+CLASS_COLORS = ["#3070c0", "#d04040", "#40b040", "#e0a020", "#9040c0", "#20b0b0", "#c0c0c0", "#806040"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 import sys  # noqa: E402
 sys.path.insert(0, HERE)
-import lifi_ref  # noqa: E402
 import depth_calib  # noqa: E402
 import lifi_scan  # noqa: E402
 
@@ -143,10 +145,13 @@ class Viewer:
         self.csv = None
         self.history = []
         self.cap_lines = None
-        self.img = bytearray(IMG * 8)
-        self.rows_seen = set()
+        self.scan_tag = None
+        self.scan_saved_tag = None
+        self.ai_fp = open(os.path.join(logdir, f"ai_{stamp}.csv"), "w", newline="", encoding="utf-8")
+        self.ai_csv = csv.writer(self.ai_fp)
+        self.ai_csv.writerow(["t", "tag", "cls", "name", "conf_pct", "infer_us", "probs"])
 
-        root.title("LiFi viewer")
+        root.title("LiFi 스캔 AI 뷰어")
         left = ttk.Frame(root, padding=6)
         left.grid(row=0, column=0, sticky="n")
         right = ttk.Frame(root, padding=6)
@@ -154,44 +159,41 @@ class Viewer:
         root.columnconfigure(1, weight=1)
         root.rowconfigure(0, weight=1)
 
-        ttk.Label(left, text="받은 그림").pack(anchor="w")
-        self.canvas = tk.Canvas(left, width=IMG * SCALE, height=IMG * SCALE, bg="black", highlightthickness=0)
-        self.canvas.pack()
-        self.photo = tk.PhotoImage(width=IMG, height=IMG)
-        self.big = self.photo.zoom(SCALE)
-        self.canvas_img = self.canvas.create_image(0, 0, anchor="nw", image=self.big)
-        self.img_label = ttk.Label(left, text="그림 대기 중", font=("TkDefaultFont", 11, "bold"))
-        self.img_label.pack(pady=4)
-        # 스캔 지도 (Uno 스캐너 → LiFi → Zybo): G 줄이 오면 위 캔버스에 16x16 칸으로 그린다
-        self.scan_label = ttk.Label(left, text="", font=("TkDefaultFont", 12, "bold"), foreground="#c00000")
-        self.scan_label.pack()
-        self.scan_saved_tag = None
+        bold = ("TkDefaultFont", 11, "bold")
+        ttk.Label(left, text="광통신으로 받은 스캔 지도  (Uno 스캐너 → Nucleo → 레이저 → Zybo)",
+                  font=bold).pack(anchor="w")
+        self.canvas = tk.Canvas(left, width=MAP_PX, height=MAP_PX, bg="#202020", highlightthickness=0)
+        self.canvas.pack(pady=(2, 0))
+        self.canvas.create_text(MAP_PX / 2, MAP_PX / 2, text="스캔 지도 대기 중", fill="#aaaaaa",
+                                font=("TkDefaultFont", 14), tags="scan")
+        self.prog = ttk.Progressbar(left, length=MAP_PX, maximum=256)
+        self.prog.pack(pady=(3, 0))
+        self.map_label = ttk.Label(left, text="받은 칸 0/256", font=("TkDefaultFont", 10))
+        self.map_label.pack(anchor="w")
         scanrow = ttk.Frame(left)
-        scanrow.pack(pady=(2, 4))
+        scanrow.pack(fill="x", pady=(2, 4))
         via = "Uno USB" if uno else "Nucleo" if nucleo else "포트 없음"
-        ttk.Label(scanrow, text=f"스캔 ({via})").pack(side="left")
+        ttk.Label(scanrow, text=f"스캔 제어 ({via})").pack(side="left")
         for label, kind in [("1회", "once"), ("연속", "loop"), ("정지", "stop")]:
             ttk.Button(scanrow, text=label, command=lambda k=kind: self.scan_ctl(k)).pack(side="left", padx=1)
 
-        # ---- 기준 그림(송신한 그림)과 비교 ----
-        self.refs = lifi_ref.references()
-        names = ["자동 (가장 비슷한 것)"] + [n for n, _ in self.refs]
-        selrow = ttk.Frame(left)
-        selrow.pack(fill="x")
-        ttk.Label(selrow, text="기준 그림").pack(side="left")
-        self.ref_var = tk.StringVar(value=names[0])
-        cb = ttk.Combobox(selrow, textvariable=self.ref_var, values=names, state="readonly", width=24)
-        cb.pack(side="left", padx=4)
-        cb.bind("<<ComboboxSelected>>", lambda _e: self.update_compare())
-        cmp_row = ttk.Frame(left)
-        cmp_row.pack(pady=3)
-        self.ref_canvas, self.ref_photo, self.ref_item = self._small_canvas(cmp_row, "보낸 그림 (기준)")
-        self.diff_canvas, self.diff_photo, self.diff_item = self._small_canvas(cmp_row, "비교: 빨강 틀림 / 회색 못 받음")
-        ttk.Label(left, text="프레임 0~15 (4줄씩): 회색 못 받음 / 초록 일치 / 빨강 틀림").pack(anchor="w")
-        self.frame_strip = tk.Canvas(left, width=IMG * SCALE, height=22, bg="white", highlightthickness=0)
-        self.frame_strip.pack()
-        self.cmp_label = ttk.Label(left, text="", justify="left", font=("Courier", 10), foreground="#1f4e78")
-        self.cmp_label.pack(anchor="w", pady=2)
+        # ---- Zybo CNN 추론 결과 (K 줄) ----
+        ai = ttk.LabelFrame(left, text="Zybo AI 추론 결과 (PS CNN)", padding=6)
+        ai.pack(fill="x", pady=2)
+        self.ai_class = tk.Label(ai, text="대기", font=("TkDefaultFont", 24, "bold"), bg="#404040", fg="white",
+                                 width=14, pady=6)
+        self.ai_class.pack(fill="x")
+        self.ai_info = ttk.Label(ai, text="지도 256칸이 다 차면 Zybo가 추론한다", font=("TkDefaultFont", 10))
+        self.ai_info.pack(anchor="w", pady=(3, 0))
+        self.prob_canvas = tk.Canvas(ai, width=MAP_PX - 14, height=24, bg="white", highlightthickness=0)
+        self.prob_canvas.pack(pady=2)
+        self.hdmi_label = ttk.Label(ai, text="HDMI: 상태 모름 (추론 결과는 HDMI 연결과 상관없이 여기 표시)",
+                                    font=("TkDefaultFont", 9), foreground="#555555")
+        self.hdmi_label.pack(anchor="w")
+        ttk.Label(left, text="최근 추론").pack(anchor="w", pady=(4, 0))
+        self.hist = tk.Listbox(left, height=5, font=("Courier", 10))
+        self.hist.pack(fill="x")
+        ttk.Label(left, text="광통신 링크").pack(anchor="w", pady=(4, 0))
         self.stat_label = ttk.Label(left, text="", justify="left", font=("Courier", 10))
         self.stat_label.pack(anchor="w")
 
@@ -253,96 +255,7 @@ class Viewer:
         self.cmd.bind("<Return>", self.send_cmd)
         for label, c in [("help", "help"), ("stat", "stat"), ("selftest", "selftest"), ("cap", "cap"), ("clear", "clear")]:
             ttk.Button(bar, text=label, command=lambda c=c: self.send(c)).pack(side="left", padx=2)
-        self.redraw_image()
-        self.update_compare()
         root.after(30, self.poll)
-
-    def _small_canvas(self, parent, title):
-        f = ttk.Frame(parent)
-        f.pack(side="left", padx=4)
-        ttk.Label(f, text=title, font=("TkDefaultFont", 9)).pack()
-        c = tk.Canvas(f, width=IMG * SCALE_S, height=IMG * SCALE_S, bg="black", highlightthickness=0)
-        c.pack()
-        ph = tk.PhotoImage(width=IMG, height=IMG)
-        item = c.create_image(0, 0, anchor="nw", image=ph.zoom(SCALE_S))
-        c.zoomed = None
-        return c, ph, item
-
-    @staticmethod
-    def _bit(buf, x, y):
-        return (buf[y * 8 + x // 8] >> (7 - x % 8)) & 1
-
-    def current_ref(self):
-        """선택된 기준 그림 (이름, 512 B). 자동이면 받은 줄에서 틀린 비트가 가장 적은 것."""
-        name = self.ref_var.get()
-        for n, d in self.refs:
-            if n == name:
-                return n, d
-        rows = sorted(self.rows_seen)
-        if not rows:
-            return self.refs[0]
-
-        def err(d):
-            return sum(lifi_ref.bit_errors(self.img[r * 8:r * 8 + 8], d[r * 8:r * 8 + 8]) for r in rows)
-        return min(self.refs, key=lambda nd: err(nd[1]))
-
-    def update_compare(self):
-        name, ref = self.current_ref()
-        diff_rows, ref_rows = [], []
-        frame_state = []
-        bad_bits = 0
-        good_rows = 0
-        for y in range(IMG):
-            seen = y in self.rows_seen
-            rr, dr = [], []
-            row_bad = 0
-            for x in range(IMG):
-                rb = self._bit(ref, x, y)
-                rr.append("#ffffff" if rb else "#000000")
-                if not seen:
-                    dr.append("#555555")
-                    continue
-                gb = self._bit(self.img, x, y)
-                if gb != rb:
-                    row_bad += 1
-                    dr.append("#ff2020")
-                else:
-                    dr.append("#a8e6a8" if rb else "#0f2f0f")
-            ref_rows.append("{" + " ".join(rr) + "}")
-            diff_rows.append("{" + " ".join(dr) + "}")
-            if seen:
-                bad_bits += row_bad
-                good_rows += row_bad == 0
-        for f in range(16):
-            rows = range(f * 4, f * 4 + 4)
-            if not all(r in self.rows_seen for r in rows):
-                frame_state.append("#bbbbbb")
-            elif any(lifi_ref.bit_errors(self.img[r * 8:r * 8 + 8], ref[r * 8:r * 8 + 8]) for r in rows):
-                frame_state.append("#ff2020")
-            else:
-                frame_state.append("#2ca02c")
-        self.ref_photo.put(" ".join(ref_rows), to=(0, 0))
-        self.diff_photo.put(" ".join(diff_rows), to=(0, 0))
-        for c, ph, item in ((self.ref_canvas, self.ref_photo, self.ref_item),
-                            (self.diff_canvas, self.diff_photo, self.diff_item)):
-            c.zoomed = ph.zoom(SCALE_S)
-            c.itemconfig(item, image=c.zoomed)
-        fs = self.frame_strip
-        fs.delete("all")
-        cw = IMG * SCALE / 16
-        for f, col in enumerate(frame_state):
-            fs.create_rectangle(f * cw + 1, 2, (f + 1) * cw - 1, 20, fill=col, outline="")
-            fs.create_text(f * cw + cw / 2, 11, text=str(f), font=("Courier", 8))
-        n_seen = len(self.rows_seen)
-        bits = n_seen * IMG
-        lost = [f for f, col in enumerate(frame_state) if col == "#bbbbbb"]
-        wrong = [f for f, col in enumerate(frame_state) if col == "#ff2020"]
-        self.cmp_label.config(text=(
-            f"기준 {name}\n"
-            f"받은 줄 {n_seen}/64   일치 줄 {good_rows}   틀린 비트 {bad_bits}"
-            f" ({(bad_bits / bits * 100) if bits else 0:.2f} %)\n"
-            f"못 받은 프레임 {lost if lost else '없음'}\n"
-            f"틀린 프레임 {wrong if wrong else '없음'}"))
 
     # ------------------------------------------------------------ 입출력
     def send(self, text):
@@ -382,9 +295,6 @@ class Viewer:
                 self.raw_log.write(f"{src} {line}\n")
                 self.handle(src, line)
         self.raw_log.flush()
-        if getattr(self, "cmp_dirty", False):  # 줄이 여러 개 와도 비교는 한 번만 다시 그림
-            self.cmp_dirty = False
-            self.update_compare()
         self.root.after(30, self.poll)
 
     # ------------------------------------------------------------ 줄 처리
@@ -409,42 +319,88 @@ class Viewer:
             self.on_scan(line)
             return
         if kind == "K" and line[1:2] == " ":
-            p = line.split()
-            if len(p) >= 6:
-                cls = int(p[2])
-                txt = (f"AI 분류: {p[4]}  {p[3]} %  (Zybo CNN {p[5]} us)" if cls >= 0
-                       else "AI 분류: 가중치 없음 (pc/scan_ml/export_weights.py → BOOT.BIN)")
-                self.scan_label.config(text=txt)
-                self.append(f"scan tag {p[1]}: {txt}")
+            self.on_infer(line)
             return
-        if kind == "I" and line[1:2] == " ":
-            self.canvas.delete("scan")
-            self.scan_label.config(text="")
-            self.img = bytearray(IMG * 8)
-            self.rows_seen.clear()
-            self.img_label.config(text=f"그림 tag={line[2:]} 받는 중")
-            self.redraw_image()
-            self.update_compare()
-        elif kind == "R":
-            r = parse_row(line)
-            if r and 0 <= r[0] < IMG:
-                row, data = r
-                self.img[row * 8:(row + 1) * 8] = data
-                self.rows_seen.add(row)
-                self.draw_row(row)
-                self.cmp_dirty = True
-        elif kind == "D":
-            p = line.split()
-            if len(p) >= 3:
-                self.img_label.config(text=f"그림 tag={p[1]} 완성: {p[2]} ms ({len(self.rows_seen)}/64 줄)")
-        elif kind == "S":
+        if kind in "IRD" and line[1:2] == " ":
+            # 그림(비트맵) 모드: Uno가 스캐너 스케치가 아닐 때. 줄마다 쓰지 않고 시작/끝만 알린다.
+            if kind == "I":
+                self.map_label.config(text=f"그림(비트맵) 수신 중 tag={line[2:]} — Uno에 lifi_scan_uno 를 올려야 스캔 지도가 온다")
+            elif kind == "D":
+                self.append(f"bitmap image done: {line[2:]} (이 뷰어는 스캔 지도만 표시)")
+            return
+        if kind == "S":
             self.on_stats(parse_stats(line))
         elif kind == "M" and line[1:2] == " ":
             self.on_monitor(parse_stats(line))
         elif kind == "C" and line[1:2] == " ":
             self.cap_lines = [line]
         else:
-            self.append(line[2:] if line.startswith("L ") else line)
+            text = line[2:] if line.startswith("L ") else line
+            if "hdmi" in text.lower() or "HDMI" in text:
+                self.on_hdmi_log(text)
+            self.append(text)
+
+    def on_hdmi_log(self, text):
+        t = text.lower()
+        if "not in this bitstream" in t:
+            msg, col = "HDMI: 이 비트스트림에 없음 (PC 표시만 사용)", "#555555"
+        elif "monitor connected" in t:
+            msg, col = "HDMI: 모니터 연결됨 (HDMI에도 같은 결과 표시)", "#2c7a2c"
+        elif "not connected" in t:
+            msg, col = "HDMI: 모니터 없음 (추론은 계속, PC에만 표시)", "#555555"
+        elif "ready" in t:
+            msg, col = "HDMI: 출력 준비됨", "#2c7a2c"
+        else:
+            return
+        self.hdmi_label.config(text=msg, foreground=col)
+
+    def on_infer(self, line):
+        """K tag cls conf name us [name=prob ...] -> 결과 상자, 확률 막대, 최근 목록, ai_*.csv."""
+        p = line.split()
+        if len(p) < 6:
+            return
+        try:
+            tag, cls, conf, us = p[1], int(p[2]), int(p[3]), int(p[5])
+        except ValueError:
+            return
+        name = p[4]
+        probs = []
+        for tok in p[6:]:
+            if "=" in tok:
+                n, v = tok.rsplit("=", 1)
+                try:
+                    probs.append((n, int(v)))
+                except ValueError:
+                    pass
+        if cls < 0:
+            self.ai_class.config(text="가중치 없음", bg="#404040")
+            self.ai_info.config(text="pc/scan_ml/export_weights.py 로 가중치를 넣고 build_sw.tcl → BOOT.BIN")
+            probs = []
+        else:
+            self.ai_class.config(text=name, bg=CLASS_COLORS[cls % len(CLASS_COLORS)])
+            self.ai_info.config(text=f"확률 {conf} %   추론 {us} µs   지도 tag {tag}   {time.strftime('%H:%M:%S')}")
+        self.draw_probs(probs or ([(name, conf)] if cls >= 0 else []))
+        self.hist.insert(0, f"{time.strftime('%H:%M:%S')}  tag {tag:>2}  {name:<10} {conf:3d} %  {us} us")
+        if self.hist.size() > 50:
+            self.hist.delete(50, "end")
+        self.ai_csv.writerow([round(time.time(), 2), tag, cls, name, conf, us,
+                              " ".join(f"{n}={v}" for n, v in probs)])
+        self.ai_fp.flush()
+        self.append(f"AI: tag {tag} -> {name} {conf} % ({us} us)")
+
+    def draw_probs(self, probs):
+        c = self.prob_canvas
+        c.delete("all")
+        W = int(c["width"])
+        h = 20
+        c.config(height=max(1, len(probs)) * (h + 4))
+        for i, (n, v) in enumerate(probs):
+            y = i * (h + 4) + 2
+            c.create_rectangle(90, y, W - 40, y + h, fill="#eeeeee", outline="")
+            c.create_rectangle(90, y, 90 + (W - 130) * v / 100, y + h, fill=CLASS_COLORS[i % len(CLASS_COLORS)],
+                               outline="")
+            c.create_text(4, y + h / 2, anchor="w", text=n, font=("TkDefaultFont", 10))
+            c.create_text(W - 4, y + h / 2, anchor="e", text=f"{v} %", font=("TkDefaultFont", 10))
 
     def on_scan(self, line):
         """G tag n_done hex768: 16x16 ADC (FFF = 아직 안 잰 칸) -> 캔버스에 색 칸, 완성되면 CSV 저장."""
@@ -452,21 +408,28 @@ class Viewer:
         if len(p) < 4 or len(p[3]) < 768:
             return
         tag, done, hx = p[1], int(p[2]), p[3]
+        if tag != self.scan_tag:  # 새 스캔: 이전 추론 결과는 흐리게
+            self.scan_tag = tag
+            if self.ai_class["text"] not in ("대기", "가중치 없음"):
+                self.ai_class.config(bg="#808080")
+                self.ai_info.config(text=f"새 지도 tag {tag} 수신 중 — 이전 결과: {self.ai_class['text']}")
         vals = [int(hx[3 * i:3 * i + 3], 16) for i in range(256)]
         ok = [v for v in vals if v <= 1023]
         lo, hi = (min(ok), max(ok)) if ok else (0, 1)
         span = (hi - lo) or 1
-        cs = IMG * SCALE / 16
+        cs = CELL
         c = self.canvas
         c.delete("scan")
         for i, v in enumerate(vals):
             y, x = divmod(i, 16)
             fill = "#555555" if v > 1023 else lifi_scan._color((v - lo) / span)
             c.create_rectangle(x * cs, y * cs, (x + 1) * cs, (y + 1) * cs, fill=fill, outline="#222222", tags="scan")
-            if cs >= 24 and v <= 1023:
+            if v <= 1023:
                 c.create_text(x * cs + cs / 2, y * cs + cs / 2, text=str(v), font=("TkDefaultFont", 7),
                               fill="white" if (v - lo) / span < 0.5 else "black", tags="scan")
-        self.img_label.config(text=f"스캔 지도 tag={tag}  {done}/256 칸  ADC {lo}~{hi}")
+        self.prog["value"] = done
+        self.map_label.config(text=f"스캔 지도 tag={tag}   받은 칸 {done}/256   ADC {lo}~{hi}"
+                                   + ("   → 완성, 추론 대기" if done == 256 else ""))
         if done == 256 and self.scan_saved_tag != tag:
             self.scan_saved_tag = tag
             path = os.path.join(self.logdir, time.strftime("zscan_%Y%m%d_%H%M%S.csv"))
@@ -475,17 +438,6 @@ class Viewer:
                 for y in range(16):
                     fp.write(f"{y}," + ",".join(str(v) for v in vals[16 * y:16 * y + 16]) + "\n")
             self.append(f"scan map saved (LiFi 수신): {path}")
-
-    def draw_row(self, row):
-        data = self.img[row * 8:(row + 1) * 8]
-        colors = ["#ffffff" if (data[x // 8] >> (7 - x % 8)) & 1 else "#000000" for x in range(IMG)]
-        self.photo.put("{" + " ".join(colors) + "}", to=(0, row))
-        self.big = self.photo.zoom(SCALE)
-        self.canvas.itemconfig(self.canvas_img, image=self.big)
-
-    def redraw_image(self):
-        for r in range(IMG):
-            self.draw_row(r)
 
     def on_stats(self, s):
         if not s:

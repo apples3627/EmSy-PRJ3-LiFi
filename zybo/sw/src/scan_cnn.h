@@ -19,6 +19,7 @@ typedef struct {
     int cls;              /* -1: 학습된 가중치 없음 */
     unsigned conf_pct;    /* softmax 확률 % */
     float logits[SCAN_CNN_MAX_CLASSES];
+    unsigned prob_pct[SCAN_CNN_MAX_CLASSES]; /* 클래스별 softmax 확률 % */
     int n_classes;
 } scan_result_t;
 
