@@ -7,6 +7,7 @@
 //                    without I2C. chunk index = scan row 0..15, 16 chunks = 256 cells = 512 B
 //   SPI MOSI       : byte 0 = 0x80|row -> send that row in this same chunk (no I2C SEEK needed)
 //                    byte 1 = 0x40|a   -> scan command a: 0 stop, 1 one scan, 2 continuous (0 = none)
+//                    byte 1 = 0x48, byte 2 = D5 deg, byte 3 = D6 deg (0..180) -> move servos (PC slider)
 //   I2C read  4 B  : 0xC3, 0x81 (bit7 = scan-map source), scan_seq & 0x7F, current row
 //   I2C write 2 B  : 0x01 SELECT (row 0) / 0x04 SEEK row
 //                    0x05 SCAN arg: 0 stop, 1 one scan, 2 continuous (PC viewer -> Nucleo "scan ..." -> here)
@@ -30,6 +31,8 @@ static volatile uint16_t linkLatch;
 static volatile uint16_t linkChunks, linkShort, linkI2c;
 static volatile uint8_t (*linkMap)[16];  // scanMap owned by the sketch (ADC/4, 0xFF = not measured)
 static volatile uint8_t linkScanReq = 0xFF;  // 0xFF none, else 0x05 argument (read by the scan task)
+static volatile uint8_t linkServoA, linkServoB, linkServoReq;  // PC angle request (degrees)
+static volatile uint8_t linkServoPend;
 
 static uint8_t linkByte(uint8_t p) {
     if (p == 1) return (uint8_t)((linkSeq << 4) | (linkRow & 0x0F));
@@ -57,8 +60,15 @@ ISR(SPI_STC_vect) {
     uint8_t v;
     if (p == 1 && (rx & 0x80)) {
         linkRow = rx & 0x0F;  // row requested by the Nucleo, sent from byte 1 on
-    } else if (p == 2 && (rx & 0xC0) == 0x40 && (rx & 0x3F) <= 2) {
-        linkScanReq = rx & 0x3F;  // scan command over SPI (I2C not wired)
+    } else if (p == 2) {
+        linkServoPend = (rx == 0x48);
+        if ((rx & 0xC0) == 0x40 && (rx & 0x3F) <= 2) linkScanReq = rx & 0x3F;  // scan command (I2C not wired)
+    } else if (p == 3 && linkServoPend) {
+        linkServoA = rx;
+    } else if (p == 4 && linkServoPend) {
+        linkServoB = rx;
+        linkServoPend = 0;
+        linkServoReq = 1;
     }
     if (p < LINK_CHUNK_LEN - 1) {
         v = linkByte(p);

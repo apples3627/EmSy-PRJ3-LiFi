@@ -845,7 +845,7 @@ static void help(void)
     con_printf("L           k N  minamp N  invert 0|1  selftest [noise] [isi]  cap  wt i v  bias v  stat  clear  mon 0|1\r\n");
     con_printf("L           laser data|on|off|HZ  (Nucleo laser test: steady or blink 1..253 Hz)\r\n");
     con_printf("L           hdmi on|off|bar  (HDMI 640x480: scan map / picture / class)\r\n");
-    con_printf("L           scan once|loop|stop  (Uno scanner via Nucleo)\r\n");
+    con_printf("L           scan once|loop|stop  servo A B (deg 0..180, D5 D6)  (Uno scanner via Nucleo)\r\n");
 }
 
 static void do_command(char *line)
@@ -932,6 +932,16 @@ static void do_command(char *line)
             xQueueSend(qAck, &m, 0);
             log_msg("scan %s -> Nucleo -> Uno", k);
         }
+    } else if (!strcmp(cmd, "servo") && n >= 3) {
+        /* PC 각도 슬라이더: servo A B (도, 0..180) -> Nucleo -> SPI -> Uno D5/D6 */
+        int sa = v1 < 0 ? 0 : v1 > 180 ? 180 : v1, sb = v2 < 0 ? 0 : v2 > 180 ? 180 : v2;
+        m.type = LINK_SERVO_A;
+        m.arg = (uint8_t)sa;
+        xQueueSend(qAck, &m, 0);
+        m.type = LINK_SERVO_B;
+        m.arg = (uint8_t)sb;
+        xQueueSend(qAck, &m, 0);
+        log_msg("servo D5 %d deg, D6 %d deg -> Nucleo -> Uno", sa, sb);
     } else if (!strcmp(cmd, "mon") && n >= 2) {
         g_mon = (uint8_t)(v1 != 0);
         log_msg("monitor %s", g_mon ? "on" : "off");

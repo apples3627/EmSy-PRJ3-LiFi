@@ -689,6 +689,23 @@ static void applicationTask(void *) {
                 commandOverflow = true;
             }
         }
+        if (linkServoReq) {  // PC angle slider: D5/D6 degrees -> pulse 500..2500 us
+            uint8_t da, db;
+            ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { da = linkServoA; db = linkServoB; linkServoReq = 0; }
+            if (da > 180) da = 180;
+            if (db > 180) db = 180;
+            us_a = FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * da / 180);
+            us_b = FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * db / 180);
+            servoWriteA(us_a);
+            servoWriteB(us_b);
+            cur_col = cur_row = -1;
+            manualPose = true;
+            RegisterSerial.print(F("PC: servo D5 "));
+            RegisterSerial.print(da);
+            RegisterSerial.print(F(" deg D6 "));
+            RegisterSerial.print(db);
+            RegisterSerial.println(F(" deg"));
+        }
         uint8_t req = linkTakeScanReq();
         if (req == 0) {
             loopScan = false;

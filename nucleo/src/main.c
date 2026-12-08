@@ -99,6 +99,8 @@ static volatile uint8_t uno_ok, link_state; /* 0 수립 중, 1 송신 중, 2 휴
 #define SCAN_REQ_NONE 0xFFu
 static volatile uint8_t scan_req = SCAN_REQ_NONE;
 static volatile uint8_t uno_i2c; /* 1: Uno가 I2C 상태에 응답 (없으면 SPI만 사용) */
+/* PC 각도 슬라이더 (Zybo LINK_SERVO_A/B) → Source 태스크가 SPI로 Uno에 전달 */
+static volatile uint8_t servo_a = 90, servo_b = 90, servo_req;
 
 /* ------------------------------------------------------------------ 통계 블록 (lockStats) */
 typedef struct {
@@ -340,6 +342,13 @@ static void task_linkrx(void *arg)
                     logln("scan: request %u from Zybo", a);
                 }
                 break;
+            case LINK_SERVO_A:
+                servo_a = (a > 180u) ? 180u : a;
+                break;
+            case LINK_SERVO_B:
+                servo_b = (a > 180u) ? 180u : a;
+                servo_req = 1;
+                break;
             case LINK_SET_RATE:
                 cfg_rate_override = (a < LIFI_RATE_COUNT) ? a : 0xFF;
                 logln("cfg: rate %s (next image)", a < LIFI_RATE_COUNT ? "fixed by PC" : "from pot");
@@ -498,13 +507,13 @@ static int uno_cmd(uint8_t cmd, uint8_t arg)
 /* Uno SPI 조각 한 번 읽기 (35 B). MOSI 0 = 0x80|idx (이 행을 이번 조각으로 보내 달라, 스캐너 Uno),
  * MOSI 1 = 0x40|a (스캔 명령, 없으면 0). MISO 0 = 0x5A 그림 Uno / 0x5B 스캔 Uno.
  * 반환: 0 정상 (out, *mark), -1 실패 (*mark = 받은 첫 바이트) */
-static int uno_spi_chunk(uint8_t idx, uint8_t cmd, uint8_t out[32], uint8_t *mark)
+static int uno_spi_chunk_ex(uint8_t idx, uint8_t cmd, uint8_t p2, uint8_t p3, uint8_t out[32], uint8_t *mark)
 {
     uint8_t b[35];
     spi2_select(1);
     delay_us(80);
     for (unsigned i = 0; i < sizeof b; i++) {
-        b[i] = spi2_xfer(i == 0 ? (uint8_t)(0x80u | idx) : i == 1 ? cmd : 0x00u);
+        b[i] = spi2_xfer(i == 0 ? (uint8_t)(0x80u | idx) : i == 1 ? cmd : i == 2 ? p2 : i == 3 ? p3 : 0x00u);
         delay_us(60); /* Uno ISR이 다음 바이트를 SPDR에 넣을 시간 */
     }
     spi2_select(0);
@@ -516,6 +525,11 @@ static int uno_spi_chunk(uint8_t idx, uint8_t cmd, uint8_t out[32], uint8_t *mar
         return 0;
     }
     return -1;
+}
+
+static int uno_spi_chunk(uint8_t idx, uint8_t cmd, uint8_t out[32], uint8_t *mark)
+{
+    return uno_spi_chunk_ex(idx, cmd, 0, 0, out, mark);
 }
 
 /* Uno 찾기: I2C 상태가 있으면 I2C+SPI, 없으면 SPI 조각 0이 읽히는지로 (I2C 선 없이 SPI만 연결) */
@@ -537,8 +551,23 @@ static void uno_probe(void)
 }
 
 /* PC 스캔 요청을 Uno에 전달 (0 정지, 1 1회, 2 연속): I2C 05 a, I2C가 없으면 SPI MOSI 0x40|a */
+static void uno_forward_servo_req(void)
+{
+    if (!servo_req) return;
+    servo_req = 0;
+    if (!uno_ok) uno_probe();
+    if (!uno_ok) {
+        logln("servo: Uno not answering, dropped");
+        return;
+    }
+    uint8_t mark; /* MOSI 1 = 0x48 각도 명령, 2 = D5 도, 3 = D6 도 */
+    uno_spi_chunk_ex(0, 0x48u, servo_a, servo_b, NULL, &mark);
+    logln("servo: D5 %u deg, D6 %u deg -> Uno (SPI)", servo_a, servo_b);
+}
+
 static void uno_forward_scan_req(void)
 {
+    uno_forward_servo_req();
     uint8_t r = scan_req;
     if (r == SCAN_REQ_NONE) return;
     scan_req = SCAN_REQ_NONE;
@@ -756,6 +785,16 @@ static void task_ui(void *arg)
                         while (*a >= '0' && *a <= '9') hz = hz * 10u + (unsigned)(*a++ - '0');
                         set_test(TEST_BLINK, (uint16_t)(hz > 2000u ? 2000u : hz));
                     } else set_test(TEST_DATA, 1);
+                } else if (len >= 5 && memcmp(line, "servo", 5) == 0) { /* servo A B (도) */
+                    const char *q = line + 5;
+                    unsigned v[2] = {0, 0};
+                    for (int k = 0; k < 2; k++) {
+                        while (*q == ' ') q++;
+                        while (*q >= '0' && *q <= '9') v[k] = v[k] * 10u + (unsigned)(*q++ - '0');
+                    }
+                    servo_a = (uint8_t)(v[0] > 180u ? 180u : v[0]);
+                    servo_b = (uint8_t)(v[1] > 180u ? 180u : v[1]);
+                    servo_req = 1;
                 } else if (len >= 4 && memcmp(line, "scan", 4) == 0) {
                     const char *a = line + 4;
                     while (*a == ' ') a++;
@@ -764,7 +803,7 @@ static void task_ui(void *arg)
                     else if (memcmp(a, "stop", 4) == 0) scan_req = 0;
                     else logln("scan: once | loop | stop");
                 } else if (len) {
-                    logln("commands: laser data | laser on | laser off | laser HZ (1..2000) | scan once|loop|stop");
+                    logln("commands: laser data | laser on | laser off | laser HZ (1..2000) | scan once|loop|stop | servo A B");
                 }
                 len = 0;
             }
