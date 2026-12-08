@@ -43,6 +43,13 @@ def estimate(swing, cal):
     return d, False
 
 
+def estimate_or_none(swing, cal):
+    """기록·지도용: 보정 범위 안이면 거리 cm, 범위 밖이거나 신호 없음(폭 <= c)이면 None.
+    (estimate() 는 화면 안내용으로 범위 끝에 자른 값을 주므로, 저장·그림에는 이 함수를 쓴다)"""
+    d, out = estimate(swing, cal)
+    return None if out else d
+
+
 def load(path=CALIB_PATH):
     try:
         with open(path, encoding="utf-8") as fp:
@@ -114,6 +121,10 @@ def main():
 
     if a.synthetic:
         groups = synthetic()
+        if os.path.abspath(a.out) == os.path.abspath(CALIB_PATH):
+            # 가짜 데이터 결과가 실제 보정 파일(뷰어가 읽는 파일)을 덮어쓰지 않게 한다
+            a.out = os.path.splitext(CALIB_PATH)[0] + "_synthetic.json"
+            print(f"--synthetic: 가짜 데이터 결과는 {a.out} 에 저장 (실제 보정 파일은 그대로)")
     else:
         paths = [p for pat in a.csv for p in (glob.glob(pat) or [pat])]
         if not paths:

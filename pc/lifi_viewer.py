@@ -188,6 +188,8 @@ class Viewer:
                 r.q = self.q
         os.makedirs(logdir, exist_ok=True)
         stamp = time.strftime("%Y%m%d_%H%M%S")
+        if zybo.replay:  # 기록 재생: 실측 기록과 섞이지 않게 파일 이름에 replay 를 붙임
+            stamp = "replay_" + stamp
         self.logdir = logdir
         self.raw_log = open(os.path.join(logdir, f"session_{stamp}.log"), "w", encoding="utf-8")
         self.csv_fp = open(os.path.join(logdir, f"stats_{stamp}.csv"), "w", newline="", encoding="utf-8")
@@ -200,7 +202,8 @@ class Viewer:
         self.ai_csv = csv.writer(self.ai_fp)
         self.ai_csv.writerow(["t", "tag", "cls", "name", "conf_pct", "infer_us", "probs"])
 
-        root.title("LiFi 스캔 AI 뷰어")
+        root.title("LiFi 스캔 AI 뷰어" + (f"  [REPLAY: {os.path.basename(zybo.replay)} — 실시간 수신 아님]"
+                                           if zybo.replay else ""))
         left = ttk.Frame(root, padding=6)
         left.grid(row=0, column=0, sticky="n")
         right = ttk.Frame(root, padding=6)
@@ -572,7 +575,7 @@ class Viewer:
         # Zybo 는 여러 장에 걸쳐 칸을 합쳐 보내므로, 256칸이 다 찬 지도가 바뀌었을 때만 저장
         if done == 256 and self.scan_saved_tag != vals:
             self.scan_saved_tag = vals
-            path = os.path.join(self.logdir, time.strftime("zscan_%Y%m%d_%H%M%S.csv"))
+            path = os.path.join(self.logdir, ("replay_" if self.zybo.replay else "") + time.strftime("zscan_%Y%m%d_%H%M%S.csv"))
             with open(path, "w", encoding="utf-8") as fp:
                 fp.write("Y/X," + ",".join(str(i) for i in range(16)) + "\n")
                 for y in range(16):
@@ -591,11 +594,16 @@ class Viewer:
         self.csv_fp.flush()
         self.history = (self.history + [s])[-120:]
         dec = {0: "PL", 1: "PS", 2: "NN"}.get(s.get("dec"), s.get("dec"))
+        # 받은 프레임이 하나도 없으면 FER/BER 0 은 "완벽"이 아니라 "자료 없음" 이다.
+        # BER 은 Zybo 가 FER 에서 1비트 오류를 가정해 낸 추정치 (측정한 비트 오류율이 아님).
+        nfr = s.get('ok', 0) + s.get('crc', 0) + s.get('abort', 0)
+        fer = f"{s.get('fer_ppm', 0)} ppm" if nfr else "n/a"
+        ber = f"{s.get('ber_ppm', 0)} ppm" if nfr else "n/a"
         txt = (f"rate   {s.get('rate', 0):>6} bps   dec {dec}\n"
                f"ok     {s.get('ok', 0):>6}   crc {s.get('crc', 0)}  abort {s.get('abort', 0)}  dup {s.get('dup', 0)}\n"
-               f"B/s    {s.get('Bps', 0):>6}   FER {s.get('fer_ppm', 0)} ppm  BER~{s.get('ber_ppm', 0)} ppm\n"
+               f"B/s    {s.get('Bps', 0):>6}   FER {fer}  BER(추정) {ber}\n"
                f"thr    {s.get('thr', 0):>6}   amp {s.get('amp', 0)}  lock {s.get('lock', 0)}  link {s.get('link', 0)}\n"
-               f"cpu    {s.get('cpu', 0):>5}%   swload {s.get('swload_permil', 0)}‰  proc {s.get('proc_us', 0)} us\n"
+               f"cpu    {s.get('cpu', 0):>5}% (상대값)  swload {s.get('swload_permil', 0)}‰  proc {s.get('proc_us', 0)} us\n"
                f"images {s.get('img', 0):>6}   last {s.get('img_ms', 0)} ms")
         self.stat_label.config(text=txt)
         self.draw_graph()
@@ -631,10 +639,12 @@ class Viewer:
                 self.depth_out.config(text=f"신호 없음 (깜빡임 폭 {med} < {det:.0f})  {rec}")
             else:
                 d, out = depth_calib.estimate(med, self.depth_cal)
-                est = round(d, 2)
+                est = "" if out else round(d, 2)  # CSV 에는 보정 범위 안의 값만 (범위 밖 = 빈 칸)
                 rng = f"{self.depth_cal['d_min']:g}~{self.depth_cal['d_max']:g}"
-                self.depth_out.config(text=f"추정 거리 {d:5.1f} cm  (폭 {med})" + (f" 보정 범위 {rng} 밖" if out else "")
-                                      + f"  {rec}")
+                if out:
+                    self.depth_out.config(text=f"보정 범위 {rng} cm 밖 (폭 {med}) — 거리 추정 안 함  {rec}")
+                else:
+                    self.depth_out.config(text=f"추정 거리 {d:5.1f} cm  (폭 {med})  {rec}")
         else:
             self.depth_out.config(text=rec or "보정 없음 (depth_calib.py)")
         self.mon_csv.writerow([round(time.time(), 2), lvl, lo, hi, swing, m.get("thr", ""), m.get("amp", ""), lab,

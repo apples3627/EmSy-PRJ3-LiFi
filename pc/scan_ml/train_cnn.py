@@ -55,6 +55,12 @@ def read_text_field(archive, key: str, path: Path) -> str:
     return value.item()
 
 
+def lifi_quantize(adc: np.ndarray) -> np.ndarray:
+    """Uno -> Nucleo -> LiFi 로 Zybo 에 가는 값과 같게: 8비트 저장 min(ADC>>2, 254), 복원 v*4+2.
+    USB 로 모은 10비트 값으로 학습하면 Zybo 가 받는 값(±2, 1020 이상은 1018)과 분포가 달라지므로 맞춘다."""
+    return np.minimum(adc.astype(np.int64) >> 2, 254) * 4 + 2
+
+
 def load_data(root: Path):
     files = sorted(root.rglob("*.npz"))
     if not files:
@@ -68,7 +74,7 @@ def load_data(root: Path):
             if (adc.shape != (16, 16) or not np.issubdtype(adc.dtype, np.integer)
                     or np.any(adc < 0) or np.any(adc > ADC_MAX)):
                 raise ValueError(f"{path}: expected a 16×16 integer ADC map in 0..{ADC_MAX}")
-            maps.append(adc)
+            maps.append(lifi_quantize(adc))
             labels.append(read_text_field(archive, "label", path))
             groups.append(read_text_field(archive, "group", path))
     classes = sorted(set(labels))
@@ -253,7 +259,8 @@ def export_models(model, inputs, targets, groups, parts, classes, out: Path, see
             "class_by_index": classes,
             "input": {
                 "name": INPUT_NAME, "shape": INPUT_SHAPE, "dtype": "float32",
-                "layout": "NCHW; spatial [Y, X]", "normalization": "ADC / 1023.0",
+                "layout": "NCHW; spatial [Y, X]", "source": "raw_adc",
+                "normalization": "(min(ADC>>2,254)*4+2) / 1023.0  (same 8-bit values the Zybo receives over LiFi)",
             },
             "output": {"name": "logits", "dtype": "float32", "decision": "argmax"},
             "quantization": {

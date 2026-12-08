@@ -174,9 +174,13 @@ def main():
     q = quantize(w)
     default = np.array([-16] * 16 + [16] * 16)
     Xt, yt = augment(win, lab, np.random.default_rng(7), a.noise * 1.5, a.isi, copies=10)
-    print(f"held-out (noise x1.5) accuracy: matched filter {int_accuracy(default, Xt, yt):.4f}, "
-          f"trained {int_accuracy(q, Xt, yt):.4f}")
+    # 같은 캡처에 잡음만 더 넣은 데이터라 "처음 보는 캡처" 정확도가 아니다. 라벨도 수신기 자신의 반칩 판정에서 나온다.
+    print(f"augmented-noise accuracy (same captures, noise x1.5, labels = receiver half-chip decisions): "
+          f"matched filter {int_accuracy(default, Xt, yt):.4f}, trained {int_accuracy(q, Xt, yt):.4f}")
 
+    if a.synthetic:
+        print("\n# --synthetic: 합성 신호로 만든 가중치라 보드에 넣지 않는다 (붙여 넣기 명령 출력 안 함).")
+        return
     cmds = [f"wt {i} {int(v)}" for i, v in enumerate(q)] + ["bias 0", "dec nn"]
     print("\n# Zybo 콘솔에 붙여 넣기")
     print("\n".join(cmds))

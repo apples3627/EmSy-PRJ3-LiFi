@@ -90,7 +90,7 @@ def load(model_dir: Path, model_file: Path | None = None):
 def check_raw_input(meta):
     """raw ADC 로 학습한 모델만 허용 (표시값·합성 배경으로 학습한 모델은 실제 측정값에 맞지 않는다)."""
     inp = meta.get("input", {})
-    if inp.get("source", "raw_adc") != "raw_adc" or inp.get("display_mode"):
+    if inp.get("source") != "raw_adc" or inp.get("display_mode"):  # 출처가 적혀 있지 않은 모델도 받지 않음
         raise SystemExit(
             f"이 모델은 측정 ADC 가 아니라 표시값({inp.get('display_mode') or inp.get('source')})으로 학습됐다.\n"
             "측정한 스캔(capture_scans.py)으로 train_cnn.py 를 다시 돌려 raw ADC 모델을 만든다.")

@@ -2,7 +2,7 @@
  * scan_cnn.h — 16x16 스캔 지도 분류 CNN (PS 추론, float)
  *
  * 구조 (pc/scan_ml/train_cnn.py 의 TinyScanCNN 과 같다)
- *   입력 [1,16,16] = 측정한 ADC / 1023 (raw ADC 로 학습한 모델만 쓴다)
+ *   입력 [1,16,16] = LiFi 로 받은 ADC (min(ADC>>2,254)*4+2) / 1023, train_cnn.py 도 같은 변환으로 학습
  *   Conv 1->8 3x3 pad1 → ReLU → MaxPool2 → [8,8,8]
  *   Conv 8->16 3x3 pad1 → ReLU → MaxPool2 → [16,4,4]
  *   Flatten (c*16 + y*4 + x) → Linear 256 -> classes

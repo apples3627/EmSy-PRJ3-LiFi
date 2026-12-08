@@ -83,6 +83,7 @@ enum link_type {
 #define LIFI_KIND_SCAN 1u   /* Uno 스캐너 16x16 uint16 LE (512 B), 조각 idx = 스캔 행, 0xFFFF = 아직 안 잰 칸 */
 #define LIFI_SCAN_N 16u
 #define LIFI_SCAN_NONE 0xFFFFu
+#define LIFI_SCAN_NODATA 0xFFFEu /* Nucleo가 이번에 이 행을 못 읽음: Zybo는 이전 값 유지 (새 스캔 신호 아님) */
 
 #define LIFI_WINDOW_MAX 8u
 #define LIFI_WINDOW_DEFAULT 4u

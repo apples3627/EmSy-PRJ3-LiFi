@@ -155,7 +155,9 @@ def main():
         cs, _ = kmeans1([s[3] for s in sig], k)
         cs = sorted(cs, reverse=True)  # 깜빡임 폭 큰 것 = 가까움
         points = list(zip(sorted(a.heights), cs))
-        how = "평탄 구간 자동 대응"
+        how = "평탄 구간 자동 대응 (추측: 폭 순서로 높이를 짝지음)"
+        print("주의: --heights 는 평탄 구간과 높이를 폭 크기 순서로 짝지은 추측이다. 잘못 짝지어질 수 있어 "
+              "--save 로 보정 파일에 저장하지 않는다. 확인한 점은 --points 높이:폭 으로 준다.")
     else:
         cal = D.load()
         if not cal:
@@ -244,7 +246,9 @@ def main():
         except ImportError:
             pass
 
-    if a.save:
+    if a.save and a.heights and not a.points:
+        print("\n--heights (자동 짝짓기) 결과는 저장하지 않는다. 짝을 확인한 뒤 --points 높이:폭 ... --save 로 저장한다.")
+    elif a.save:
         with open(D.CALIB_PATH, "w", encoding="utf-8") as fp:
             json.dump(cal, fp, ensure_ascii=False, indent=1)
         print(f"\n저장: {D.CALIB_PATH} (뷰어 '보정 다시 읽기' -> 추정 거리 실시간 표시)")

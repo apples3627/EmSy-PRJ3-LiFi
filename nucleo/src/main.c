@@ -758,7 +758,22 @@ static void task_src(void *arg)
                 if (lost) break;
                 uint8_t pay[32];
                 uno_forward_scan_req(); /* 그림 한 장(수 초) 안에서도 바로 전달 */
-                if (!uno_ok || uno_read_chunk(idx, pay) != 0) builtin_chunk(idx, pay);
+                if (!uno_ok) {
+                    builtin_chunk(idx, pay); /* Uno 없음: 그림(BITMAP) 종류로 시험 패턴, 로그에 표시됨 */
+                } else if (uno_read_chunk(idx, pay) != 0) {
+                    if (uno_scan) {
+                        /* 스캔 지도에 시험 그림 바이트를 넣으면 ADC 값처럼 보인다 → 이 행은 LIFI_SCAN_NODATA(FFFE):
+                         * "이번엔 못 읽음, 이전 값 유지". FFFF(새 스캔의 안 잰 칸)와 구분한다. */
+                        for (unsigned k = 0; k < 32u; k += 2u) {
+                            pay[k] = (uint8_t)(LIFI_SCAN_NODATA & 0xFFu);
+                            pay[k + 1u] = (uint8_t)(LIFI_SCAN_NODATA >> 8);
+                        }
+                        logln("src: SPI read of scan row %u failed -> sent as no-data (FFFE, Zybo keeps old cells)", idx);
+                    } else {
+                        builtin_chunk(idx, pay);
+                        logln("src: SPI read of picture chunk %u failed -> test pattern chunk", idx);
+                    }
+                }
                 int s = -1;
                 for (int i = 0; i < (int)LIFI_WINDOW_MAX; i++) {
                     if (slots[i].state == SLOT_FREE) {

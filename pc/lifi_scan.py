@@ -125,7 +125,7 @@ class ScanWindow:
         """표시용 값: 반사 = 깜빡임 폭, 깊이 = cm (보정 없으면 None)."""
         if self.mode.get() == "깊이":
             cal = self.v.depth_cal
-            return depth_calib.estimate(swing, cal)[0] if cal else None
+            return depth_calib.estimate_or_none(swing, cal) if cal else None  # 범위 밖·신호 없음 = 빈 칸
         return swing
 
     # ------------------------------------------------------------ 그리기
@@ -196,7 +196,8 @@ class ScanWindow:
             for y in range(ny):
                 for x in range(nx):
                     v = self.vals[y][x]
-                    dcm = round(depth_calib.estimate(v, cal)[0], 2) if (v is not None and cal) else ""
+                    d = depth_calib.estimate_or_none(v, cal) if (v is not None and cal) else None
+                    dcm = "" if d is None else round(d, 2)  # 보정 범위 밖·신호 없음은 빈 칸
                     w.writerow([x, y, x * p, y * p, "" if v is None else v, dcm])
         msg = f"스캔 저장: {base}.csv"
         try:
@@ -205,8 +206,10 @@ class ScanWindow:
             import matplotlib.pyplot as plt
             panels = [("reflect (swing)", [[float("nan") if v is None else v for v in row] for row in self.vals], "viridis")]
             if cal:
-                panels.append(("depth (cm)", [[float("nan") if v is None else depth_calib.estimate(v, cal)[0]
-                                                for v in row] for row in self.vals], "viridis_r"))
+                panels.append(("depth (cm, blank = out of calibration range)",
+                               [[float("nan") if v is None or depth_calib.estimate_or_none(v, cal) is None
+                                 else depth_calib.estimate_or_none(v, cal) for v in row] for row in self.vals],
+                               "viridis_r"))
             fig, axes = plt.subplots(1, len(panels), figsize=(4.2 * len(panels), 3.8), squeeze=False)
             for ax, (title, grid, cmap) in zip(axes[0], panels):
                 im = ax.imshow(grid, cmap=cmap, extent=(0, nx * p, ny * p, 0))

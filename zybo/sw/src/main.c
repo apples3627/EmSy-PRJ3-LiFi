@@ -531,6 +531,9 @@ static void task_imageasm(void *arg)
             uint8_t prev_kind = g_img_kind;
             uint8_t kn = g_kind_next;
             if (kn != 0xFF && (kn & 0x0Fu) == tag) g_img_kind = (uint8_t)(kn >> 4);
+            if (xEventGroupGetBits(evSys) & EV_SELFTEST) {
+                g_img_kind = LIFI_KIND_BITMAP; /* 자체 시험 프레임은 스캔 지도·추론에 넣지 않는다 */
+            }
             if (g_img_kind == LIFI_KIND_SCAN && prev_kind == LIFI_KIND_SCAN) {
                 memcpy(g_img, g_img_prev, sizeof g_img); /* 스캔 지도: 받은 칸 유지 */
             } else if (g_img_kind == LIFI_KIND_SCAN) {
@@ -541,8 +544,22 @@ static void task_imageasm(void *arg)
         if ((g_have & (1u << idx)) && !p.bad) {
             st.dups++; /* 재전송 중복: 그림에 반영하지 않음 (ACK는 이미 다시 보냄) */
         } else if (g_img_kind == LIFI_KIND_SCAN) {
-            /* 스캔 지도 행 idx = 16칸: 새로 잰 칸만 덮어씀 (FFFF 는 이전 값 유지) */
+            /* 스캔 지도 행 idx = 16칸: 새로 잰 칸만 덮어씀 (FFFF 는 이전 값 유지).
+             * 새 스캔 판별: Uno 는 스캔을 시작할 때 모든 칸을 FFFF 로 만들고, 한 스캔 안에서는 잰 칸을 다시
+             * FFFF 로 되돌리지 않는다. 그래서 이미 값이 있는 칸에 FFFF 가 오면 새 스캔이 시작된 것이다 →
+             * 지도를 비우고 새로 채운다. 이렇게 해서 추론은 항상 한 번의 스캔에서 잰 256칸만 쓴다. */
             uint8_t *dst = &g_img[idx * LIFI_MAX_PAYLOAD];
+            for (unsigned c = 0; c + 1 < p.len && c < LIFI_MAX_PAYLOAD; c += 2) {
+                uint16_t v = (uint16_t)(p.payload[c] | (p.payload[c + 1] << 8));
+                uint16_t old = (uint16_t)(dst[c] | (dst[c + 1] << 8));
+                if (v == LIFI_SCAN_NONE && old <= 1023u) { /* FFFE(못 읽은 행)는 새 스캔으로 보지 않음 */
+                    memset(g_img, 0xFF, sizeof g_img);
+                    g_dirty = ~0ULL;
+                    g_scan_changed = 0;
+                    log_msg("scan: new scan detected (row %u reset by Uno) -> map cleared", idx);
+                    break;
+                }
+            }
             for (unsigned c = 0; c + 1 < p.len && c < LIFI_MAX_PAYLOAD; c += 2) {
                 uint16_t v = (uint16_t)(p.payload[c] | (p.payload[c + 1] << 8));
                 if (v > 1023) continue;
@@ -1112,7 +1129,7 @@ static void task_init(void *arg)
     } else {
         con_printf("L HDMI out: not in this bitstream\r\n");
     }
-    con_printf("L scan CNN: %s\r\n", scan_cnn_trained() ? "trained weights loaded (input = raw ADC / 1023)"
+    con_printf("L scan CNN: %s\r\n", scan_cnn_trained() ? "trained weights loaded (input = received ADC / 1023)"
                                                           : "no weights yet (scan_cnn_weights.h) -> K lines report untrained");
 
     /* UART Lite FIFO 초기화 + 인터럽트 */
