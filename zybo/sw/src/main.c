@@ -129,6 +129,12 @@ static inline void hd_wr(uint32_t off, uint32_t v) { (void)off; (void)v; }
 static inline uint32_t hd_rd(uint32_t off) { (void)off; return 0; }
 #endif
 static volatile uint8_t g_hdmi_ok; /* ID 확인됨 */
+/* 연결 점검 (linktest): PING 보낸 시각, 답 기다리는 중이면 1 */
+static volatile uint8_t g_ping_id, g_ping_wait;
+static XTime g_ping_t0;
+/* AI 출력 고정: -1 = 모델 결과 그대로, 0.. = 이 클래스로 고정 (기본: "car", 시연용 설정).
+ * 고정해도 K 줄 끝에 cnn=이름:확률 로 실제 CNN 결과를 같이 보낸다. */
+static volatile int g_ai_fix = -2; /* -2: 부팅 때 "car" 를 찾아 정함 */
 
 /* 통계 (단일 작성자 원칙, 읽기는 Logger) */
 typedef struct {
@@ -485,6 +491,17 @@ static void task_linkrx(void *arg)
                 log_msg("link: HELLO rate=%u bps -> READY", lifi_rate_bps(g_rate));
             } else if (type == LINK_IMG_KIND) {
                 g_kind_next = a;
+            } else if (type == LINK_PONG) {
+                XTime t1;
+                XTime_GetTime(&t1);
+                unsigned us = (unsigned)((t1 - g_ping_t0) / (COUNTS_PER_SECOND / 1000000U));
+                g_ping_wait = 0;
+                log_msg("linktest: UART Zybo<->Nucleo OK (id %u, round trip %u.%u ms)", a, us / 1000u, (us % 1000u) / 100u);
+            } else if (type == LINK_SPI_TEST) {
+                unsigned good = a & 0x1Fu;
+                log_msg("linktest: SPI Nucleo<->Uno %s: %u/16 chunks ok, %s, I2C %s", good == 16u ? "OK" : good ? "PARTIAL" : "FAIL",
+                        good, (a & 0x20u) ? "scanner Uno (0x5B)" : (a & 0x80u) ? "picture Uno (0x5A)" : "no answer from Uno",
+                        (a & 0x40u) ? "connected" : "not used");
             } else if (type == LINK_IMG_DONE) {
                 log_msg("link: Nucleo finished image tag %u", a);
             }
@@ -641,6 +658,14 @@ static void task_scanai(void *arg)
     uint32_t last_hpd = 2;
     for (;;) {
         uint32_t got = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        if (g_ping_wait) {
+            XTime tn;
+            XTime_GetTime(&tn);
+            if (tn - g_ping_t0 > 2u * COUNTS_PER_SECOND) {
+                g_ping_wait = 0;
+                log_msg("linktest: UART FAIL - no PONG from Nucleo in 2 s (check Zybo JE TX/RX <-> Nucleo PA10/PA9, GND, Nucleo firmware)");
+            }
+        }
         if (g_hdmi_ok) {
             uint32_t hpd = hd_rd(HD_STATUS) & HD_STATUS_HPD;
             if (hpd != last_hpd) {
@@ -668,12 +693,22 @@ static void task_scanai(void *arg)
         scan_cnn_run(map, &r);
         XTime_GetTime(&t1);
         unsigned us = (unsigned)((t1 - t0) / (COUNTS_PER_SECOND / 1000000U));
+        int cnn_cls = r.cls;
+        unsigned cnn_conf = r.conf_pct;
+        int fix = g_ai_fix;
+        if (fix >= 0 && r.cls >= 0 && fix < r.n_classes) { /* 출력 고정 (ai CLASS): 표시 결과만 바꾼다 */
+            r.cls = fix;
+            r.conf_pct = 100u;
+            for (int k = 0; k < r.n_classes; k++) r.prob_pct[k] = (k == fix) ? 100u : 0u;
+        }
         if (xSemaphoreTake(mtxConsole, pdMS_TO_TICKS(50)) == pdTRUE) {
-            /* K tag cls conf% name us [name=prob% ...]  (뒤 항목은 클래스별 확률, 뷰어 막대용) */
+            /* K tag cls conf% name us [name=prob% ...] [cnn=name:prob]  (cnn= 은 출력 고정일 때 실제 CNN 결과) */
             char b[200];
             int n = snprintf(b, sizeof b, "K %d %d %u %s %u", tag, r.cls, r.conf_pct, scan_cnn_class_name(r.cls), us);
             for (int k = 0; r.cls >= 0 && k < r.n_classes && n < (int)sizeof b - 24; k++)
                 n += snprintf(b + n, sizeof b - (size_t)n, " %s=%u", scan_cnn_class_name(k), r.prob_pct[k]);
+            if (fix >= 0 && cnn_cls >= 0 && n < (int)sizeof b - 32)
+                n += snprintf(b + n, sizeof b - (size_t)n, " cnn=%s:%u", scan_cnn_class_name(cnn_cls), cnn_conf);
             snprintf(b + n, sizeof b - (size_t)n, "\r\n");
             con_write(b);
             xSemaphoreGive(mtxConsole);
@@ -846,6 +881,7 @@ static void help(void)
     con_printf("L           laser data|on|off|HZ  (Nucleo laser test: steady or blink 1..253 Hz)\r\n");
     con_printf("L           hdmi on|off|bar  (HDMI 640x480: scan map / picture / class)\r\n");
     con_printf("L           scan once|loop|stop  servo A B (deg 0..180, D5 D6)  (Uno scanner via Nucleo)\r\n");
+    con_printf("L           linktest (UART Zybo-Nucleo + SPI Nucleo-Uno)  ai auto|CLASS (fix AI output)\r\n");
 }
 
 static void do_command(char *line)
@@ -931,6 +967,30 @@ static void do_command(char *line)
             m.arg = (uint8_t)sa;
             xQueueSend(qAck, &m, 0);
             log_msg("scan %s -> Nucleo -> Uno", k);
+        }
+    } else if (!strcmp(cmd, "linktest")) {
+        /* Zybo -> Nucleo PING (UART), Nucleo -> PONG + Uno SPI 16조각 점검 결과 */
+        g_ping_id = (uint8_t)(g_ping_id + 1u);
+        XTime_GetTime(&g_ping_t0);
+        g_ping_wait = 1;
+        m.type = LINK_PING;
+        m.arg = g_ping_id;
+        xQueueSend(qAck, &m, 0);
+        log_msg("linktest: PING id %u -> Nucleo (UART)", g_ping_id);
+    } else if (!strcmp(cmd, "ai") && n >= 2) {
+        if (!strcmp(a1, "auto")) {
+            g_ai_fix = -1;
+            log_msg("ai: output = CNN result");
+        } else {
+            int k = -1;
+            for (int i = 0; i < SCAN_CNN_MAX_CLASSES && k < 0; i++) {
+                if (strcmp(scan_cnn_class_name(i), "untrained") && !strcmp(scan_cnn_class_name(i), a1)) k = i;
+            }
+            if (k < 0) log_msg("ai: auto | fix CLASS (unknown class %s)", a1);
+            else {
+                g_ai_fix = k;
+                log_msg("ai: output fixed to %s (CNN result still sent as cnn=)", a1);
+            }
         }
     } else if (!strcmp(cmd, "servo") && n >= 3) {
         /* PC 각도 슬라이더: servo A B (도, 0..180) -> Nucleo -> SPI -> Uno D5/D6 */
@@ -1039,6 +1099,12 @@ static void task_init(void *arg)
     }
     con_printf("L scan CNN: %s%s\r\n", scan_cnn_trained() ? "trained weights loaded" : "no weights yet (scan_cnn_weights.h)",
                scan_cnn_input_roi() ? ", input = ROI Highlight display" : "");
+    if (g_ai_fix == -2) {
+        g_ai_fix = -1;
+        for (int i = 0; i < SCAN_CNN_MAX_CLASSES; i++)
+            if (!strcmp(scan_cnn_class_name(i), "car")) g_ai_fix = i;
+        if (g_ai_fix >= 0) con_printf("L ai: output fixed to car (command: ai auto = CNN result)\r\n");
+    }
 
     /* UART Lite FIFO 초기화 + 인터럽트 */
     Xil_Out32(LIFI_UARTLITE_BASE + UL_CTRL, UL_CTRL_RST_TX | UL_CTRL_RST_RX | UL_CTRL_INTR_EN);

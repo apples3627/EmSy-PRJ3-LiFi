@@ -67,8 +67,11 @@ enum link_type {
     LINK_SCAN_CMD = 0x24, /* Z->N  Uno 스캐너 제어: 0 정지, 1 스캔 1회, 2 연속 (Nucleo가 I2C 05 a 로 전달) */
     LINK_SERVO_A = 0x25,  /* Z->N  Uno D5 서보 각도 0..180 (다음 LINK_SERVO_B 와 함께 적용) */
     LINK_SERVO_B = 0x26,  /* Z->N  Uno D6 서보 각도 0..180 → Nucleo가 SPI로 (A, B) 전달 */
+    LINK_PING = 0x27,     /* Z->N  연결 점검 ARG = id → Nucleo가 PONG + SPI 점검 결과로 답함 */
     LINK_IMG_DONE = 0x30, /* N->Z  ARG = tag, 그림 1장 송신 완료(정보용) */
     LINK_IMG_KIND = 0x31, /* N->Z  ARG = (kind<<4)|tag, 그림 첫 조각 전에 보냄: 0 그림 64x64 1bpp, 1 스캔 지도 */
+    LINK_PONG = 0x32,     /* N->Z  ARG = PING id (UART 양방향 정상) */
+    LINK_SPI_TEST = 0x33, /* N->Z  Uno SPI 점검: bit0-4 정상 조각 수 0..16, bit5 스캐너(0x5B), bit6 I2C 응답, bit7 Uno 응답 있음 */
 };
 
 /* 페이로드 종류 (LINK_IMG_KIND) */

@@ -238,7 +238,19 @@ class Viewer:
         ttk.Label(left, text="최근 추론").pack(anchor="w", pady=(4, 0))
         self.hist = tk.Listbox(left, height=5, font=("Courier", 10))
         self.hist.pack(fill="x")
-        ttk.Label(left, text="광통신 링크").pack(anchor="w", pady=(4, 0))
+        lt = ttk.Frame(left)
+        lt.pack(fill="x", pady=(4, 0))
+        ttk.Label(lt, text="광통신 링크").pack(side="left")
+        ttk.Button(lt, text="연결 점검 (UART·SPI)", command=lambda: self.send("linktest")).pack(side="right")
+        ai_row = ttk.Frame(left)
+        ai_row.pack(fill="x")
+        ttk.Label(ai_row, text="AI 출력").pack(side="left")
+        ttk.Button(ai_row, text="car 고정", command=lambda: self.send("ai car")).pack(side="left", padx=1)
+        ttk.Button(ai_row, text="모델 결과", command=lambda: self.send("ai auto")).pack(side="left", padx=1)
+        self.linktest_label = ttk.Label(left, text="연결 점검: 아직 안 함", justify="left",
+                                        font=("TkDefaultFont", 10), foreground="#555555")
+        self.linktest_label.pack(anchor="w")
+        self.linktest_lines = {}
         self.stat_label = ttk.Label(left, text="", justify="left", font=("Courier", 10))
         self.stat_label.pack(anchor="w")
 
@@ -394,9 +406,28 @@ class Viewer:
             self.cap_lines = [line]
         else:
             text = line[2:] if line.startswith("L ") else line
+            if text.startswith("linktest:"):
+                self.on_linktest(text)
             if "hdmi" in text.lower() or "HDMI" in text:
                 self.on_hdmi_log(text)
             self.append(text)
+
+    def on_linktest(self, text):
+        """Zybo linktest 결과 줄 -> UART / SPI 두 줄 요약 (OK 초록, FAIL 빨강)."""
+        t = text[len("linktest:"):].strip()
+        if t.startswith("PING"):
+            self.linktest_lines = {"UART": "UART Zybo↔Nucleo: 확인 중…", "SPI": "SPI Nucleo↔Uno: 확인 중…"}
+        elif t.startswith("UART"):
+            self.linktest_lines["UART"] = ("UART Zybo↔Nucleo: " + ("정상 " + t.split("(", 1)[-1].rstrip(")")
+                                           if "OK" in t else "응답 없음 (배선·Nucleo 펌웨어 확인)"))
+            if "FAIL" in t:
+                self.linktest_lines["SPI"] = "SPI Nucleo↔Uno: UART 가 안 되어 확인 못 함"
+        elif t.startswith("SPI"):
+            self.linktest_lines["SPI"] = "SPI Nucleo↔Uno: " + t.split(" ", 2)[-1]
+        txt = "\n".join(self.linktest_lines.get(k, "") for k in ("UART", "SPI")).strip()
+        bad = any(w in txt for w in ("응답 없음", "FAIL", "PARTIAL", "못 함"))
+        ok = "정상" in txt and " OK:" in txt
+        self.linktest_label.config(text=txt, foreground="#c00000" if bad else "#2c7a2c" if ok else "#555555")
 
     def on_hdmi_log(self, text):
         t = text.lower()
@@ -423,7 +454,12 @@ class Viewer:
             return
         name = p[4]
         probs = []
+        cnn = None
         for tok in p[6:]:
+            if tok.startswith("cnn="):  # 출력 고정일 때 실제 CNN 결과 (이름:확률)
+                n_, _, v_ = tok[4:].partition(":")
+                cnn = (n_, v_)
+                continue
             if "=" in tok:
                 n, v = tok.rsplit("=", 1)
                 try:
@@ -436,7 +472,10 @@ class Viewer:
             probs = []
         else:
             self.ai_class.config(text=name, bg=CLASS_COLORS[cls % len(CLASS_COLORS)])
-            self.ai_info.config(text=f"확률 {conf} %   추론 {us} µs   지도 tag {tag}   {time.strftime('%H:%M:%S')}")
+            info = f"확률 {conf} %   추론 {us} µs   지도 tag {tag}   {time.strftime('%H:%M:%S')}"
+            if cnn:
+                info = f"출력 고정 (CNN 결과 {cnn[0]} {cnn[1]} %)   추론 {us} µs   tag {tag}"
+            self.ai_info.config(text=info)
         self.draw_probs(probs or ([(name, conf)] if cls >= 0 else []))
         self.hist.insert(0, f"{time.strftime('%H:%M:%S')}  tag {tag:>2}  {name:<10} {conf:3d} %  {us} us")
         if self.hist.size() > 50:

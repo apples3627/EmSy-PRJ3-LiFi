@@ -101,6 +101,7 @@ static volatile uint8_t scan_req = SCAN_REQ_NONE;
 static volatile uint8_t uno_i2c; /* 1: Uno가 I2C 상태에 응답 (없으면 SPI만 사용) */
 /* PC 각도 슬라이더 (Zybo LINK_SERVO_A/B) → Source 태스크가 SPI로 Uno에 전달 */
 static volatile uint8_t servo_a = 90, servo_b = 90, servo_req;
+static volatile uint8_t ping_id, ping_req; /* Zybo 연결 점검 (LINK_PING) / 콘솔 linktest */
 
 /* ------------------------------------------------------------------ 통계 블록 (lockStats) */
 typedef struct {
@@ -342,6 +343,10 @@ static void task_linkrx(void *arg)
                     logln("scan: request %u from Zybo", a);
                 }
                 break;
+            case LINK_PING:
+                ping_id = a;
+                ping_req = 1;
+                break;
             case LINK_SERVO_A:
                 servo_a = (a > 180u) ? 180u : a;
                 break;
@@ -565,8 +570,38 @@ static void uno_forward_servo_req(void)
     logln("servo: D5 %u deg, D6 %u deg -> Uno (SPI)", servo_a, servo_b);
 }
 
+static void link_send(uint8_t type, uint8_t arg);
+
+/* 연결 점검: PONG(UART 양방향) + Uno SPI 16조각 읽기 결과를 Zybo에 보냄. Source 태스크에서만 호출
+ * (UART 송신·SPI는 이 태스크만 쓴다) */
+static void uno_link_test(void)
+{
+    if (!ping_req) return;
+    ping_req = 0;
+    link_send(LINK_PONG, ping_id);
+    uint8_t st[4], buf[32], mark = 0, good = 0, any = 0, scan = 0;
+    unsigned bad_mark = 0, bad_sum = 0;
+    for (uint8_t row = 0; row < 16; row++) {
+        if (uno_spi_chunk(row, 0, buf, &mark) == 0) good++;
+        else if (mark == 0x5A || mark == 0x5B) bad_sum++;
+        else bad_mark++;
+        if (mark == 0x5A || mark == 0x5B) any = 1;
+        if (mark == 0x5B) scan = 1;
+    }
+    uint8_t i2c = (uno_status(st) == 0);
+    link_send(LINK_SPI_TEST, (uint8_t)(good | (scan << 5) | (i2c << 6) | (any << 7)));
+    logln("linktest: UART PONG id=%u sent; SPI Uno %u/16 chunks ok (checksum/row err %u, no answer %u), %s, I2C %s",
+          ping_id, good, bad_sum, bad_mark, scan ? "scanner 0x5B" : any ? "picture Uno 0x5A" : "no Uno",
+          i2c ? "yes" : "no");
+    if (good) {
+        uno_ok = 1;
+        uno_scan = scan;
+    }
+}
+
 static void uno_forward_scan_req(void)
 {
+    uno_link_test();
     uno_forward_servo_req();
     uint8_t r = scan_req;
     if (r == SCAN_REQ_NONE) return;
@@ -785,6 +820,9 @@ static void task_ui(void *arg)
                         while (*a >= '0' && *a <= '9') hz = hz * 10u + (unsigned)(*a++ - '0');
                         set_test(TEST_BLINK, (uint16_t)(hz > 2000u ? 2000u : hz));
                     } else set_test(TEST_DATA, 1);
+                } else if (len >= 8 && memcmp(line, "linktest", 8) == 0) {
+                    ping_id = 0;
+                    ping_req = 1;
                 } else if (len >= 5 && memcmp(line, "servo", 5) == 0) { /* servo A B (도) */
                     const char *q = line + 5;
                     unsigned v[2] = {0, 0};
@@ -803,7 +841,7 @@ static void task_ui(void *arg)
                     else if (memcmp(a, "stop", 4) == 0) scan_req = 0;
                     else logln("scan: once | loop | stop");
                 } else if (len) {
-                    logln("commands: laser data | laser on | laser off | laser HZ (1..2000) | scan once|loop|stop | servo A B");
+                    logln("commands: laser data | laser on | laser off | laser HZ (1..2000) | scan once|loop|stop | servo A B | linktest");
                 }
                 len = 0;
             }

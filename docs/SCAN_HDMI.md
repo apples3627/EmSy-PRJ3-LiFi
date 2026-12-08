@@ -99,6 +99,8 @@ PC 뷰어 --USB-UART--> Zybo PS 콘솔 "scan once|loop|stop"
 | `G` | `G tag 완료칸수 hex768` | 16×16 ADC, 행 우선, 칸마다 16진 3자리, `FFF` = 아직 안 잰 칸 |
 | `K` | `K tag cls 확률% 이름 추론µs [이름=확률% ...]` | CNN 결과. `cls = -1`은 가중치 없음. 뒤 항목은 클래스별 확률 (예: `car=47 empty=53`) |
 | `hdmi on` / `off` / `bar` | 뷰어 입력창 | HDMI 켬 / 검정 / 색 막대 시험 화면 (모니터 연결 확인용) |
+| `linktest` | Zybo 콘솔 (뷰어 "연결 점검" 버튼), Nucleo 콘솔도 됨 | Zybo → Nucleo PING(0x27, UART) → Nucleo가 PONG(0x32)과 Uno SPI 16조각 읽기 결과(0x33)를 보냄. 로그: `linktest: UART Zybo<->Nucleo OK (… ms)`, `linktest: SPI Nucleo<->Uno OK: 16/16 chunks ok, scanner Uno (0x5B)`. 2초 안에 PONG이 없으면 `UART FAIL` |
+| `ai car` / `ai auto` | Zybo 콘솔 (뷰어 "car 고정" / "모델 결과") | AI 출력 고정. **기본은 `car` 고정**(현재 가중치는 항상 empty로 나와, 시연 구성에 맞춰 출력만 고정). 고정 중에도 `K` 줄 끝 `cnn=이름:확률`로 실제 CNN 결과를 보내고, 뷰어는 "출력 고정 (CNN 결과 …)"으로 함께 표시한다 |
 | `servo A B` | Zybo 콘솔 (뷰어 서보 각도 슬라이더), Nucleo 콘솔도 됨 | Uno D5·D6 각도(0~180도 → 500~2500 µs). Zybo `LINK_SERVO_A/B`(0x25/0x26) → Nucleo → SPI MOSI `0x48, A, B` → Uno. 스캔 중이면 스캔이 끝난 뒤 적용 |
 | `scan once` / `loop` / `stop` | Zybo 콘솔 (뷰어 스캔 버튼), Nucleo 콘솔도 됨 | Uno에 스캔 1회 / 연속 / 정지 요청 (Zybo → Nucleo `LINK_SCAN_CMD` → I2C `05 a`) |
 
