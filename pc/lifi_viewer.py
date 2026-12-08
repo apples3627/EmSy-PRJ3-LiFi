@@ -7,9 +7,8 @@
     python pc/lifi_viewer.py --zybo COM5                 # Windows
     python pc/lifi_viewer.py --zybo /dev/tty.usbserial-XXXX --nucleo /dev/tty.usbmodemYYYY
     python pc/lifi_viewer.py --replay logs/sample.log    # 보드 없이 기록 다시 보기
-    python pc/lifi_viewer.py                             # Zybo/Nucleo/Uno 포트를 USB ID 로 자동으로 찾음
-    python pc/lifi_viewer.py --zybo COM5 --nucleo COM7   # 스캔 시작 버튼: Nucleo 경유 (I2C → Uno)
-    python pc/lifi_viewer.py --zybo COM5 --uno COM8      # 스캔 시작 버튼: Uno USB 직접
+    python pc/lifi_viewer.py                             # Zybo(와 있으면 Nucleo 로그) 포트를 USB ID 로 자동으로 찾음
+    python pc/lifi_viewer.py --zybo COM5 --uno COM8      # 시험용: 스캔 버튼을 Uno USB 에 직접
 
 Zybo 콘솔 줄 형식 (docs/PROTOCOL.md, docs/SCAN_HDMI.md):
     G tag n hex768   스캔 지도 16x16 (칸마다 16진 3자리, FFF = 아직 안 잰 칸)
@@ -19,7 +18,8 @@ Zybo 콘솔 줄 형식 (docs/PROTOCOL.md, docs/SCAN_HDMI.md):
     L text           로그
     C n 16x4hex, CE  캡처 덤프 (cap 명령) → captures/ 에 저장, train_perceptron.py 입력
 Nucleo VCP(115200)의 "N ..." 줄과 Uno USB(115200) 줄은 로그 창에 같이 보여 준다.
-스캔 버튼(1회/연속/정지)은 --uno 가 있으면 Uno 로 s/L/x, 없으면 --nucleo 로 "scan once|loop|stop" 을 보낸다.
+스캔 버튼(1회/연속/정지)은 Zybo 에 "scan once|loop|stop" 을 보내고, Zybo 가 Nucleo(UART) → Uno(I2C)로 전달한다.
+PC 에는 Zybo 만 연결하면 된다. (--uno PORT 를 주면 시험용으로 Uno USB 에 s/L/x 를 직접 보냄)
 아래 입력창에 명령을 치면 Zybo로 보낸다 (help, dec nn, w 4, rate 3, selftest 2 1, cap ...).
 """
 import argparse
@@ -197,8 +197,7 @@ class Viewer:
         self.map_label.pack(anchor="w")
         scanrow = ttk.Frame(left)
         scanrow.pack(fill="x", pady=(2, 4))
-        via = (f"Uno USB {os.path.basename(uno.port)}" if uno else
-               f"Nucleo {os.path.basename(nucleo.port)} → I2C" if nucleo else "포트 없음: Uno/Nucleo USB 연결 확인")
+        via = (f"Uno USB {os.path.basename(uno.port)}" if uno else "Zybo → Nucleo → Uno")
         ttk.Label(scanrow, text=f"스캔 제어 ({via})").pack(side="left")
         for label, kind in [("1회", "once"), ("연속", "loop"), ("정지", "stop")]:
             ttk.Button(scanrow, text=label, command=lambda k=kind: self.scan_ctl(k)).pack(side="left", padx=1)
@@ -289,16 +288,14 @@ class Viewer:
         self.zybo.write(text)
 
     def scan_ctl(self, kind):
-        """스캔 시작/연속/정지: Uno USB 가 열려 있으면 직접, 아니면 Nucleo → I2C → Uno."""
+        """스캔 시작/연속/정지. 기본: Zybo 콘솔 "scan ..." -> PL UART-lite -> Nucleo -> I2C -> Uno.
+        --uno PORT 를 직접 준 경우에만 Uno USB 로 s/L/x 를 보낸다 (시험용)."""
         if self.uno:
             c = {"once": "s", "loop": "L", "stop": "x"}[kind]
             self.append(f"> [uno] {c}")
             self.uno.write(c)
-        elif self.nucleo:
-            self.append(f"> [nucleo] scan {kind}")
-            self.nucleo.write(f"scan {kind}")
         else:
-            self.append("스캔 제어: --nucleo PORT 또는 --uno PORT 로 뷰어를 실행해야 한다")
+            self.send(f"scan {kind}")
 
     def send_cmd(self, _evt=None):
         text = self.cmd.get().strip()
@@ -645,8 +642,8 @@ def main():
     ap.add_argument("--zybo", help="Zybo USB-UART 포트 (J14 micro-USB)")
     ap.add_argument("--zybo-baud", type=int, default=921600)
     ap.add_argument("--nucleo", help="Nucleo ST-LINK VCP 포트 (기본: 자동으로 찾음)")
-    ap.add_argument("--uno", help="Uno USB 포트 (기본: 자동으로 찾음, 스캔 버튼을 Uno 에 직접 보냄)")
-    ap.add_argument("--no-auto", action="store_true", help="Uno/Nucleo 포트를 자동으로 찾지 않음")
+    ap.add_argument("--uno", help="시험용 Uno USB 포트 (주면 스캔 버튼을 Uno 에 직접 보냄, 자동으로 열지 않음)")
+    ap.add_argument("--no-auto", action="store_true", help="Zybo/Nucleo 포트를 자동으로 찾지 않음")
     ap.add_argument("--replay", help="session_*.log 또는 Zybo 출력 기록 파일")
     ap.add_argument("--logdir", default=os.path.join(HERE, "logs"))
     a = ap.parse_args()
@@ -676,7 +673,7 @@ def main():
         return r
 
     nucleo = opt("N", a.nucleo, "nucleo")
-    uno = opt("U", a.uno, "uno")
+    uno = Reader(q, "U", a.uno, 115200) if a.uno else None  # 열면 Uno 가 리셋되므로 직접 줄 때만
     root = tk.Tk()
     Viewer(root, zybo, nucleo, a.logdir, uno)
     zybo.start()

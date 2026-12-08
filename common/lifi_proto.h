@@ -64,6 +64,7 @@ enum link_type {
     LINK_SET_ARQ = 0x21,  /* Z->N  ARG = 0 끔 / 1 켬                     */
     LINK_SET_RATE = 0x22, /* Z->N  ARG = 속도 코드, 0xFF = 가변저항 사용 */
     LINK_SET_TEST = 0x23, /* Z->N  레이저 시험: 0 데이터, 255 계속 켬, 254 계속 끔, 1..253 깜빡임 Hz */
+    LINK_SCAN_CMD = 0x24, /* Z->N  Uno 스캐너 제어: 0 정지, 1 스캔 1회, 2 연속 (Nucleo가 I2C 05 a 로 전달) */
     LINK_IMG_DONE = 0x30, /* N->Z  ARG = tag, 그림 1장 송신 완료(정보용) */
     LINK_IMG_KIND = 0x31, /* N->Z  ARG = (kind<<4)|tag, 그림 첫 조각 전에 보냄: 0 그림 64x64 1bpp, 1 스캔 지도 */
 };

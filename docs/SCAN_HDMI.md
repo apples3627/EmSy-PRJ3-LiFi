@@ -46,13 +46,22 @@ Uno (서보 2 + 레이저 D8 + DM2007 A0) --SPI/I2C--> Nucleo --레이저 LiFi--
 
 ### 3.1 PC에서 스캔 시작
 
-| 경로 | 뷰어 실행 | 버튼이 보내는 것 |
-|---|---|---|
-| 자동 (기본) | `python3 pc/lifi_viewer.py` | USB ID로 Zybo·Nucleo·Uno 포트를 찾는다. Uno가 있으면 Uno USB 직접, 없으면 Nucleo 경유. 버튼 왼쪽에 쓰는 경로가 표시된다 |
-| Nucleo 경유 (권장, Uno USB 불필요) | `python3 pc/lifi_viewer.py --zybo <Zybo 포트> --nucleo <Nucleo 포트>` | Nucleo 콘솔 `scan once` / `scan loop` / `scan stop` → I2C `05 a` → Uno |
-| Uno USB 직접 | `python3 pc/lifi_viewer.py --zybo <Zybo 포트> --uno <Uno 포트>` | Uno 시리얼 `s` / `L` / `x` |
+PC에는 **Zybo만** 연결한다. 뷰어 스캔 버튼(1회 / 연속 / 정지)이 명령을 아래 경로로 보낸다.
 
-Nucleo 경유일 때 요청은 Nucleo Source 태스크가 다음 조각을 읽기 전에 전달한다(I2C는 Source 태스크만 쓴다). 그래서 링크가 연결된 뒤에만 전달되고, 지연은 프레임 1개 정도(1초 미만 예상)이다. Nucleo 로그 `scan: once -> Uno`와 Uno 로그 `PC: one scan`으로 확인한다. 스캔 중 `정지`는 다음 칸에서 멈춘다.
+```
+PC 뷰어 --USB-UART--> Zybo PS 콘솔 "scan once|loop|stop"
+        --PL AXI UART-lite (기존 ACK 역방향 선)--> Nucleo USART1  LINK_SCAN_CMD(0x24, 0 정지 / 1 1회 / 2 연속)
+        --I2C 05 a--> Uno  → 서보 D5·D6 스캔 시작 → 지도는 다시 레이저 LiFi로 Zybo에
+```
+
+| 단계 | 확인할 로그 |
+|---|---|
+| Zybo | `scan once -> Nucleo -> Uno` |
+| Nucleo (USB를 꽂았을 때만 보임) | `scan: request 1 from Zybo`, `scan: once -> Uno` |
+| Uno (USB를 꽂았을 때만 보임) | `PC: one scan`, `===== SCAN START =====` |
+| 결과 | 뷰어 지도 칸이 채워짐, 다 차면 AI 결과 |
+
+명령은 UART로 가므로 레이저 링크가 끊겨 있어도 전달된다. Nucleo는 링크 대기 중에도, 그림 송신 중(조각마다)에도 요청을 확인해 I2C로 넘긴다. PL은 바뀌지 않았다(기존 UART-lite 5바이트 프레임에 새 종류만 추가). 시험할 때 `python3 pc/lifi_viewer.py --uno <Uno 포트>`로 실행하면 버튼이 Uno USB로 바로 간다.
 
 ## 4. AI 가중치 (학습 → 업로드)
 
@@ -89,7 +98,7 @@ Nucleo 경유일 때 요청은 Nucleo Source 태스크가 다음 조각을 읽�
 | `G` | `G tag 완료칸수 hex768` | 16×16 ADC, 행 우선, 칸마다 16진 3자리, `FFF` = 아직 안 잰 칸 |
 | `K` | `K tag cls 확률% 이름 추론µs [이름=확률% ...]` | CNN 결과. `cls = -1`은 가중치 없음. 뒤 항목은 클래스별 확률 (예: `car=47 empty=53`) |
 | `hdmi on` / `off` / `bar` | 뷰어 입력창 | HDMI 켬 / 검정 / 색 막대 시험 화면 (모니터 연결 확인용) |
-| `scan once` / `loop` / `stop` | Nucleo 콘솔 (뷰어 스캔 버튼) | Uno에 스캔 1회 / 연속 / 정지 요청 (I2C `05 a`) |
+| `scan once` / `loop` / `stop` | Zybo 콘솔 (뷰어 스캔 버튼), Nucleo 콘솔도 됨 | Uno에 스캔 1회 / 연속 / 정지 요청 (Zybo → Nucleo `LINK_SCAN_CMD` → I2C `05 a`) |
 
 Uno 시리얼 명령은 참고 스케치(README)와 같다. 추가된 명령은 `l`(연속 스캔 켬/끔), `L`(연속 스캔 켬), `n`(Nucleo 읽기 횟수), `w`(스캔 범위 전환)이다. 스캔 범위 기본값은 **D5·D6 모두 0~180도(500~2500 µs)** 를 16칸으로 나눈 전체 범위이고, `w`를 보내면 참고 스케치의 수조 보정 범위(모서리·좌우 끝)로 바뀐다. 부팅하면 USB에 `boot: ...` 단계 줄이 나오고, 멈추면 `FATAL: ...`로 원인을 알린다. 연속 스캔 중에는 `x` 외 입력을 버린다.
 

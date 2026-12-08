@@ -845,6 +845,7 @@ static void help(void)
     con_printf("L           k N  minamp N  invert 0|1  selftest [noise] [isi]  cap  wt i v  bias v  stat  clear  mon 0|1\r\n");
     con_printf("L           laser data|on|off|HZ  (Nucleo laser test: steady or blink 1..253 Hz)\r\n");
     con_printf("L           hdmi on|off|bar  (HDMI 640x480: scan map / picture / class)\r\n");
+    con_printf("L           scan once|loop|stop  (Uno scanner via Nucleo)\r\n");
 }
 
 static void do_command(char *line)
@@ -919,6 +920,18 @@ static void do_command(char *line)
               : (uint8_t)(v1 < 1 ? 1 : v1 > 253 ? 253 : v1);
         xQueueSend(qAck, &m, 0);
         log_msg("laser test %s -> Nucleo", a1);
+    } else if (!strcmp(cmd, "scan")) {
+        /* PC 스캔 버튼: Zybo -> (PL UART-lite) -> Nucleo -> I2C -> Uno */
+        const char *k = (n >= 2) ? a1 : "once";
+        int sa = !strcmp(k, "stop") ? 0 : !strcmp(k, "loop") ? 2 : !strcmp(k, "once") ? 1 : -1;
+        if (sa < 0) {
+            log_msg("scan: once | loop | stop");
+        } else {
+            m.type = LINK_SCAN_CMD;
+            m.arg = (uint8_t)sa;
+            xQueueSend(qAck, &m, 0);
+            log_msg("scan %s -> Nucleo -> Uno", k);
+        }
     } else if (!strcmp(cmd, "mon") && n >= 2) {
         g_mon = (uint8_t)(v1 != 0);
         log_msg("monitor %s", g_mon ? "on" : "off");

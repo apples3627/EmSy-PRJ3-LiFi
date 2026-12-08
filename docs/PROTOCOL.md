@@ -39,6 +39,7 @@
 | 0x21 | SET_ARQ | Z → N | 0/1 |
 | 0x22 | SET_RATE | Z → N | 0~5, 0xFF = 가변저항 |
 | 0x23 | SET_TEST | Z → N | 레이저 시험: 0 데이터, 255 계속 켬, 254 계속 끔, 1~253 깜빡임 Hz (Nucleo 콘솔 `laser ...`로도 가능, 최대 2000 Hz) |
+| 0x24 | SCAN_CMD | Z → N | Uno 스캐너: 0 정지, 1 스캔 1회, 2 연속. Nucleo가 I2C `05 a`로 Uno에 전달 (Zybo 콘솔 `scan once|loop|stop`) |
 | 0x30 | IMG_DONE | N → Z | tag |
 
 ### 2.1 링크 수립과 ARQ

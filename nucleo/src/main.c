@@ -333,6 +333,12 @@ static void task_linkrx(void *arg)
             case LINK_SET_TEST:
                 set_test(a == 0 ? TEST_DATA : a == 255 ? TEST_ON : a == 254 ? TEST_OFF : TEST_BLINK, a);
                 break;
+            case LINK_SCAN_CMD: /* PC -> Zybo -> 여기: Source 태스크가 I2C로 Uno에 전달 */
+                if (a <= 2u) {
+                    scan_req = a;
+                    logln("scan: request %u from Zybo", a);
+                }
+                break;
             case LINK_SET_RATE:
                 cfg_rate_override = (a < LIFI_RATE_COUNT) ? a : 0xFF;
                 logln("cfg: rate %s (next image)", a < LIFI_RATE_COUNT ? "fixed by PC" : "from pot");
@@ -495,6 +501,13 @@ static void uno_forward_scan_req(void)
     if (r == SCAN_REQ_NONE) return;
     scan_req = SCAN_REQ_NONE;
     static const char *const nm[3] = {"stop", "once", "loop"};
+    if (!uno_ok) { /* 부팅 때 Uno가 없었어도 지금 다시 확인 */
+        uint8_t st[4];
+        if (uno_status(st) == 0) {
+            uno_ok = 1;
+            uno_scan = (st[1] & 0x80u) ? 1u : 0u;
+        }
+    }
     if (!uno_ok) logln("scan: Uno not connected, '%s' dropped", nm[r]);
     else if (uno_cmd(0x05, r) == 0) logln("scan: %s -> Uno", nm[r]);
     else logln("scan: I2C write failed (%s)", nm[r]);
@@ -584,6 +597,7 @@ static void task_src(void *arg)
 
         unsigned tries = 0;
         do {
+            uno_forward_scan_req(); /* 링크가 아직 안 붙어도 스캔 요청은 전달 */
             link_send(LINK_HELLO, rate);
             if ((tries++ % 10u) == 0) logln("src: HELLO rate=%u bps, waiting for Zybo READY", lifi_rate_bps(rate));
         } while (!(xEventGroupWaitBits(evLink, LNK_ZYBO_OK, pdFALSE, pdTRUE, pdMS_TO_TICKS(300)) & LNK_ZYBO_OK));
@@ -615,6 +629,7 @@ static void task_src(void *arg)
             int lost = 0;
             for (uint8_t idx = 0; idx < LIFI_FRAMES_PER_IMG && !lost; idx++) {
                 while (xSemaphoreTake(semWindow, pdMS_TO_TICKS(500)) != pdTRUE) {
+                    uno_forward_scan_req();
                     if (xEventGroupGetBits(evLink) & LNK_LOST) {
                         lost = 1;
                         break;
