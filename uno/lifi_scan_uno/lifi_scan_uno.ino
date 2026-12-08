@@ -52,6 +52,12 @@ static int cur_row = -1;
 static int us_a = 1500;
 static int us_b = 1400;
 static uint16_t cell_time_ms = 100;
+// Full-range scan (default ON): 16x16 grid spread over the whole servo range,
+// D5 servo A 0..180 deg and D6 servo B 0..180 deg (500..2500 us). 'w' toggles it;
+// OFF uses the tank calibration (corners / servo A edges) as in the reference sketch.
+static bool fullRange = true;
+static const int FULL_MIN_US = 500;
+static const int FULL_MAX_US = 2500;
 static volatile uint16_t scanMap[GRID][GRID]; // 512 bytes, outside the task stack; also read by the SPI ISR.
 static SemaphoreHandle_t semBtn;
 static bool loopScan;
@@ -173,9 +179,16 @@ static void center() {
     manualPose = false;
 }
 
+static int fullPulse(int i) {
+    return FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * i / (GRID - 1));
+}
+
 static void goto_cell(int col, int row) {
     manualPose = false;
-    if (cornersCalibrated) {
+    if (fullRange) {
+        if (col != cur_col) servoWriteA(us_a = fullPulse(col));
+        if (row != cur_row) servoWriteB(us_b = fullPulse(row));
+    } else if (cornersCalibrated) {
         if (col != cur_col || row != cur_row) {
             us_a = interpolateCorners(&ServoPose::a, col, row);
             us_b = interpolateCorners(&ServoPose::b, col, row);
@@ -375,7 +388,8 @@ static void scan_once() {
     RegisterSerial.println(TANK_SIDE_CM);
     RegisterSerial.print(F("Laser height (cm): "));
     RegisterSerial.println(LASER_HEIGHT_CM);
-    if (cornersCalibrated) reportCornerCalibration();
+    if (fullRange) RegisterSerial.println(F("Range: full 180 x 180 deg (D5/D6 500..2500 us)"));
+    else if (cornersCalibrated) reportCornerCalibration();
     else reportServoACalibration();
     RegisterSerial.print(F("Cell period: "));
     RegisterSerial.print(cell_time_ms);
@@ -385,7 +399,7 @@ static void scan_once() {
     uint32_t t0 = registerMillis();
     laserWrite(false);
     goto_cell(0, 0);
-    if (!waitOrStop(400)) {
+    if (!waitOrStop(fullRange ? 700 : 400)) {  // up to a 90 deg move from center
         abortScan();
         return;
     }
@@ -514,6 +528,7 @@ static void printGuide() {
     RegisterSerial.println(F("k N: step (1..60 us) | p N: period (80..1000 ms)"));
     RegisterSerial.println(F("+ / -: backlash A +/-2 us | 1 / 0: laser ON / OFF"));
     RegisterSerial.println(F("l: continuous scan on/off | L: on | D2 button: one scan"));
+    RegisterSerial.println(F("w: scan range full 180x180 deg <-> tank calibration"));
     RegisterSerial.println(F("PC viewer scan buttons also arrive via Nucleo I2C"));
     RegisterSerial.println(F("h: help | r: status | n: Nucleo link counters"));
 }
@@ -551,6 +566,11 @@ static void processCommand(char *line) {
     }
     switch (cmd) {
         case 's': scan_once(); break;
+        case 'w':
+            fullRange = !fullRange;
+            RegisterSerial.println(fullRange ? F("Scan range: full 180 x 180 deg")
+                                             : F("Scan range: tank calibration"));
+            return;
         case 'L':
             loopScan = true;
             RegisterSerial.println(F("Continuous scan ON (x to stop)"));
@@ -696,6 +716,17 @@ static void applicationTask(void *) {
     }
 }
 
+// Raw polled UART output for setup(): RegisterSerial yields to the scheduler and must not be
+// used before it starts. Each boot stage is printed so a silent halt shows where it stopped.
+static void bootMsg(const char *s) {
+    for (char c; (c = pgm_read_byte(s)) != 0; ++s) {
+        while (!(UCSR0A & _BV(UDRE0))) {}
+        UDR0 = c;
+    }
+    while (!(UCSR0A & _BV(UDRE0))) {}
+}
+#define BOOT(msg) bootMsg(PSTR(msg "\r\n"))
+
 // D2 (INT0) button to GND. Only gives a semaphore; the task debounces.
 static void onButton() {
     xSemaphoreGiveFromISR(semBtn, NULL);
@@ -706,18 +737,28 @@ void setup() {
     loadCornerCalibration();
     center();
     registerHardwareInit();
-    if (!registerRtosInit()) registerFatal();
+    BOOT("\r\nboot: lifi_scan_uno hw ok");
+    if (!registerRtosInit()) {
+        BOOT("FATAL: rtos objects (heap)");
+        registerFatal();
+    }
     semBtn = xSemaphoreCreateBinary();
-    if (!semBtn) registerFatal();
+    if (!semBtn) {
+        BOOT("FATAL: semBtn (heap)");
+        registerFatal();
+    }
     for (uint8_t r = 0; r < GRID; ++r)
         for (uint8_t c = 0; c < GRID; ++c) scanMap[r][c] = 0xFFFF;
     linkSlaveInit(scanMap);
+    BOOT("boot: Nucleo link (SPI slave, I2C 0x42) ok");
     DDRD &= ~_BV(PD2);
     PORTD |= _BV(PD2);  // internal pull-up
     attachInterrupt(digitalPinToInterrupt(2), onButton, FALLING);
     if (xTaskCreate(applicationTask, "scan", APP_STACK_DEPTH, NULL, 1, NULL) != pdPASS) {
+        BOOT("FATAL: scan task (heap)");
         registerFatal();
     }
+    BOOT("boot: starting scheduler");
     // Arduino_FreeRTOS starts the scheduler after setup() returns.
 }
 

@@ -74,6 +74,7 @@ ISR(PCINT0_vect) {
 }
 
 static volatile uint8_t i2cRx[4], i2cRxN, i2cTx[4], i2cTxI;
+static uint8_t linkTwiErr;
 
 #define LINK_TWCR_ACK (_BV(TWINT) | _BV(TWEA) | _BV(TWEN) | _BV(TWIE))
 
@@ -106,7 +107,11 @@ ISR(TWI_vect) {
     case 0xB8:
         TWDR = (i2cTxI < sizeof i2cTx) ? i2cTx[i2cTxI++] : 0xFF;
         break;
-    case 0x00:
+    case 0x00:  // bus error: release the bus; reset TWI if it keeps happening (stuck/noisy lines)
+        if (++linkTwiErr > 20) {
+            TWCR = 0;
+            linkTwiErr = 0;
+        }
         TWCR = LINK_TWCR_ACK | _BV(TWSTO);
         return;
     default:
