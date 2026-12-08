@@ -202,6 +202,9 @@ class Viewer:
         self.laser_hz.set(10)
         self.laser_hz.pack(side="left", padx=(8, 1))
         ttk.Button(laserrow, text="Hz 깜빡임", command=lambda: self.send(f"laser {self.laser_hz.get()}")).pack(side="left")
+        # 수광 극성: BPW34 TIA = 빛 많을수록 전압 위 (반전 끔), DM2007 등 모듈 AO/DO = 빛 많을수록 아래 (반전 켬)
+        ttk.Button(laserrow, text="극성 반전 켬 (DM2007)", command=lambda: self.send("invert 1")).pack(side="left", padx=(8, 1))
+        ttk.Button(laserrow, text="반전 끔 (BPW34)", command=lambda: self.send("invert 0")).pack(side="left")
         self.mon_canvas = tk.Canvas(right, height=150, bg="white")
         self.mon_canvas.pack(fill="x", pady=(2, 6))
         self.mon_hist = []
