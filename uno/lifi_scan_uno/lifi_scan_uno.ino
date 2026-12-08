@@ -376,6 +376,24 @@ static void printMap() {
     RegisterSerial.println(F("===== SCAN COMPLETE ====="));
 }
 
+static int slewA = 1500, slewB = 1400;
+static bool slewing;
+static const int SLEW_US = 20;  // per call (one RTOS tick ~15 ms)
+
+static int stepToward(int cur, int target) {
+    if (cur < target) return min(cur + SLEW_US, target);
+    if (cur > target) return max(cur - SLEW_US, target);
+    return cur;
+}
+
+static void servoSlew() {
+    us_a = stepToward(us_a, slewA);
+    us_b = stepToward(us_b, slewB);
+    servoWriteA(us_a);
+    servoWriteB(us_b);
+    if (us_a == slewA && us_b == slewB) slewing = false;
+}
+
 static void abortScan() {
     loopScan = false;
     laserWrite(false);
@@ -384,6 +402,7 @@ static void abortScan() {
 }
 
 static void scan_once() {
+    slewing = false;  // a scan takes over the servos
     overrunCount = 0;
     RegisterSerial.println(F("\n===== SCAN START ====="));
     RegisterSerial.println(F("Grid: 16x16"));
@@ -694,10 +713,11 @@ static void applicationTask(void *) {
             ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { da = linkServoA; db = linkServoB; linkServoReq = 0; }
             if (da > 180) da = 180;
             if (db > 180) db = 180;
-            us_a = FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * da / 180);
-            us_b = FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * db / 180);
-            servoWriteA(us_a);
-            servoWriteB(us_b);
+            // Move gradually (servoSlew below): a 150 deg jump of two servos at once draws a current
+            // spike that can sag the shared 5 V (laser/LiFi link). ~1.8 deg per tick, 180 deg in ~1.5 s.
+            slewA = FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * da / 180);
+            slewB = FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * db / 180);
+            slewing = true;
             cur_col = cur_row = -1;
             manualPose = true;
             RegisterSerial.print(F("PC: servo D5 "));
@@ -706,6 +726,7 @@ static void applicationTask(void *) {
             RegisterSerial.print(db);
             RegisterSerial.println(F(" deg"));
         }
+        if (slewing) servoSlew();
         uint8_t req = linkTakeScanReq();
         if (req == 0) {
             loopScan = false;

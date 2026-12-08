@@ -45,6 +45,7 @@ import sys  # noqa: E402
 sys.path.insert(0, HERE)
 import depth_calib  # noqa: E402
 import lifi_scan  # noqa: E402
+import scan_roi  # noqa: E402
 
 
 def parse_stats(line):
@@ -195,6 +196,15 @@ class Viewer:
         self.prog.pack(pady=(3, 0))
         self.map_label = ttk.Label(left, text="받은 칸 0/256", font=("TkDefaultFont", 10))
         self.map_label.pack(anchor="w")
+        viewrow = ttk.Frame(left)
+        viewrow.pack(anchor="w")
+        ttk.Label(viewrow, text="표시").pack(side="left")
+        self.map_view = tk.StringVar(value="roi")
+        for label, val in [("ROI 강조 (가운데 빨강, 주변 바닥)", "roi"), ("원본 ADC 격자·값", "grid")]:
+            ttk.Radiobutton(viewrow, text=label, value=val, variable=self.map_view,
+                            command=self.draw_map).pack(side="left", padx=2)
+        self.map_vals = None
+        self.map_photo = None
         scanrow = ttk.Frame(left)
         scanrow.pack(fill="x", pady=(2, 4))
         via = (f"Uno USB {os.path.basename(uno.port)}" if uno else "Zybo → Nucleo → Uno")
@@ -485,6 +495,32 @@ class Viewer:
         self.ai_fp.flush()
         self.append(f"AI: tag {tag} -> {name} {conf} % ({us} us)")
 
+    def draw_map(self):
+        """마지막 G 지도를 그림: ROI 강조(부드러운 보간, Zybo HDMI 와 같은 색) 또는 원본 ADC 격자·값."""
+        vals = self.map_vals
+        if vals is None:
+            return
+        c = self.canvas
+        c.delete("scan")
+        if self.map_view.get() == "roi":
+            n = MAP_PX // 4  # 보간 해상도, 4배 확대해서 표시
+            ph = tk.PhotoImage(width=n, height=n)
+            ph.put(" ".join(scan_roi.smooth_rows([v if v <= 1023 else None for v in vals], n)), to=(0, 0))
+            self.map_photo = ph.zoom(4)
+            c.create_image(0, 0, anchor="nw", image=self.map_photo, tags="scan")
+            return
+        ok = [v for v in vals if v <= 1023]
+        lo, hi = (min(ok), max(ok)) if ok else (0, 1)
+        span = (hi - lo) or 1
+        cs = CELL
+        for i, v in enumerate(vals):
+            y, x = divmod(i, 16)
+            fill = "#555555" if v > 1023 else lifi_scan._color((v - lo) / span)
+            c.create_rectangle(x * cs, y * cs, (x + 1) * cs, (y + 1) * cs, fill=fill, outline="#222222", tags="scan")
+            if v <= 1023:
+                c.create_text(x * cs + cs / 2, y * cs + cs / 2, text=str(v), font=("TkDefaultFont", 7),
+                              fill="white" if (v - lo) / span < 0.5 else "black", tags="scan")
+
     def draw_probs(self, probs):
         c = self.prob_canvas
         c.delete("all")
@@ -513,22 +549,14 @@ class Viewer:
         vals = [int(hx[3 * i:3 * i + 3], 16) for i in range(256)]
         ok = [v for v in vals if v <= 1023]
         lo, hi = (min(ok), max(ok)) if ok else (0, 1)
-        span = (hi - lo) or 1
-        cs = CELL
-        c = self.canvas
-        c.delete("scan")
-        for i, v in enumerate(vals):
-            y, x = divmod(i, 16)
-            fill = "#555555" if v > 1023 else lifi_scan._color((v - lo) / span)
-            c.create_rectangle(x * cs, y * cs, (x + 1) * cs, (y + 1) * cs, fill=fill, outline="#222222", tags="scan")
-            if v <= 1023:
-                c.create_text(x * cs + cs / 2, y * cs + cs / 2, text=str(v), font=("TkDefaultFont", 7),
-                              fill="white" if (v - lo) / span < 0.5 else "black", tags="scan")
+        self.map_vals = vals
+        self.draw_map()
         self.prog["value"] = done
         self.map_label.config(text=f"스캔 지도 tag={tag}   받은 칸 {done}/256   ADC {lo}~{hi}"
                                    + ("   → 완성, 추론 대기" if done == 256 else ""))
-        if done == 256 and self.scan_saved_tag != tag:
-            self.scan_saved_tag = tag
+        # Zybo 는 여러 장에 걸쳐 칸을 합쳐 보내므로, 256칸이 다 찬 지도가 바뀌었을 때만 저장
+        if done == 256 and self.scan_saved_tag != vals:
+            self.scan_saved_tag = vals
             path = os.path.join(self.logdir, time.strftime("zscan_%Y%m%d_%H%M%S.csv"))
             with open(path, "w", encoding="utf-8") as fp:
                 fp.write("Y/X," + ",".join(str(i) for i in range(16)) + "\n")

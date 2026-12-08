@@ -55,7 +55,7 @@ static void roi_render(const uint16_t map[16][16], float out[16][16])
     int n = 0;
     for (int y = 0; y < 16; y++)
         for (int x = 0; x < 16; x++)
-            if (scan_roi_mask[y][x]) {
+            if (scan_roi_mask[y][x] && map[y][x] <= 1023u) { /* 안 잰 칸은 백분위에서 뺀다 (표시용) */
                 float v = (float)map[y][x];
                 int i = n++;
                 while (i > 0 && vals[i - 1] > v) { /* 삽입 정렬 (안쪽 칸 100개 안팎) */
@@ -184,6 +184,44 @@ uint16_t scan_color444(float t)
     unsigned c[3];
     for (int i = 0; i < 3; i++) c[i] = (unsigned)(st[k][i + 1] + (st[k + 1][i + 1] - st[k][i + 1]) * f);
     return (uint16_t)(((c[0] >> 4) << 8) | ((c[1] >> 4) << 4) | (c[2] >> 4));
+}
+
+/* qqq.py ROI_PALETTE: 0 #121d46, 300 #258d9c, 450 #eda04c, 600 #ee3f32, 859 #cb151c, 1023 #850619 */
+static uint16_t roi_color444(float v)
+{
+    static const float st[6][4] = {{0.0f, 0x12, 0x1d, 0x46},   {300.0f, 0x25, 0x8d, 0x9c}, {450.0f, 0xed, 0xa0, 0x4c},
+                                   {600.0f, 0xee, 0x3f, 0x32}, {859.0f, 0xcb, 0x15, 0x1c}, {1023.0f, 0x85, 0x06, 0x19}};
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1023.0f) v = 1023.0f;
+    int k = 0;
+    while (k < 4 && v > st[k + 1][0]) k++;
+    float f = (v - st[k][0]) / (st[k + 1][0] - st[k][0]);
+    unsigned c[3];
+    for (int i = 0; i < 3; i++) c[i] = (unsigned)(st[k][i + 1] + (st[k + 1][i + 1] - st[k][i + 1]) * f);
+    return (uint16_t)(((c[0] >> 4) << 8) | ((c[1] >> 4) << 4) | (c[2] >> 4));
+}
+
+void scan_display_444(const uint16_t map[16][16], uint16_t out[256])
+{
+#if SCAN_CNN_INPUT_ROI
+    static float disp[16][16];
+    roi_render(map, disp);
+    for (int i = 0; i < 256; i++) out[i] = (map[i / 16][i % 16] > 1023u) ? 0x333u : roi_color444(disp[i / 16][i % 16]);
+#else
+    uint16_t lo = 0xFFFF, hi = 0;
+    for (int i = 0; i < 256; i++) {
+        uint16_t v = map[i / 16][i % 16];
+        if (v <= 1023u) {
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+        }
+    }
+    float span = (hi > lo) ? (float)(hi - lo) : 1.0f;
+    for (int i = 0; i < 256; i++) {
+        uint16_t v = map[i / 16][i % 16];
+        out[i] = (v > 1023u) ? 0x333u : scan_color444((float)(v - lo) / span);
+    }
+#endif
 }
 
 uint32_t scan_class_rgb(int cls)

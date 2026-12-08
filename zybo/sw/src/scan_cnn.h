@@ -31,6 +31,10 @@ int scan_cnn_input_roi(void); /* 1: ROI Highlight 전처리 후 추론 */
 
 /* 0..1 → RGB444 (검정-파랑-초록-노랑, 뷰어와 같은 색) */
 uint16_t scan_color444(float t);
+/* 지도 → 화면 칸 색 RGB444 [256]. 가중치가 ROI 입력이면 qqq.py "ROI Highlight" 와 같은 색
+ * (윤곽 안 = 600..1023 → 주황~빨강, 밖 = 바닥 0..300 → 남색~청록, 경계 halo 로 부드럽게), 아니면 최솟값~최댓값.
+ * 0xFFFF(안 잰 칸) = 회색 0x333 */
+void scan_display_444(const uint16_t map[16][16], uint16_t out[256]);
 /* 클래스 → 화면 상자 색 RGB888 */
 uint32_t scan_class_rgb(int cls);
 

@@ -111,11 +111,15 @@ static volatile uint8_t g_mon = 1; /* 1: 수광 값 M 줄을 0.1초마다 출력
 
 /* 그림 버퍼 (mtxImage) */
 static uint8_t g_img[LIFI_IMG_BYTES];
+static uint8_t g_img_prev[LIFI_IMG_BYTES]; /* 새 tag 직전 버퍼 (스캔 지도 합치기용) */
 static uint64_t g_dirty;
 static uint16_t g_have;
 static int g_tag = -1;
 static TickType_t g_img_t0;
 static uint8_t g_img_kind = LIFI_KIND_BITMAP; /* 지금 버퍼의 종류 (LINK_IMG_KIND) */
+/* 스캔 지도는 그림(tag)이 바뀌어도 지우지 않고 합친다: 새로 잰 칸(≠FFFF)만 덮어쓰고, 못 받은 행·안 잰 칸은
+ * 이전 값을 유지 → 몇 장에 걸쳐 256칸을 채운다. PC 의 scan once/loop 명령 때만 비운다. */
+static uint8_t g_scan_changed; /* 마지막 추론 뒤로 바뀐 칸 있음 */
 static volatile uint8_t g_kind_next = 0xFF;   /* LinkRx: (kind<<4)|tag, 0xFF = 아직 없음 */
 
 /* ------------------------------------------------------------------ HDMI (PL hdmi_scan_out) */
@@ -523,16 +527,46 @@ static void task_imageasm(void *arg)
         if ((int)tag != g_tag) {
             g_tag = tag;
             g_have = 0;
+            memcpy(g_img_prev, g_img, sizeof g_img);
             memset(g_img, 0, sizeof g_img);
             g_dirty = ~0ULL;
             g_img_t0 = xTaskGetTickCount();
+            uint8_t prev_kind = g_img_kind;
             uint8_t kn = g_kind_next;
             if (kn != 0xFF && (kn & 0x0Fu) == tag) g_img_kind = (uint8_t)(kn >> 4);
-            if (g_img_kind == LIFI_KIND_SCAN) memset(g_img, 0xFF, sizeof g_img); /* 안 잰 칸 */
+            if (g_img_kind == LIFI_KIND_SCAN && prev_kind == LIFI_KIND_SCAN) {
+                memcpy(g_img, g_img_prev, sizeof g_img); /* 스캔 지도: 받은 칸 유지 */
+            } else if (g_img_kind == LIFI_KIND_SCAN) {
+                memset(g_img, 0xFF, sizeof g_img); /* 안 잰 칸 */
+            }
             log_msg("image: new tag %u (%s)", tag, g_img_kind == LIFI_KIND_SCAN ? "scan map" : "picture");
         }
         if ((g_have & (1u << idx)) && !p.bad) {
             st.dups++; /* 재전송 중복: 그림에 반영하지 않음 (ACK는 이미 다시 보냄) */
+        } else if (g_img_kind == LIFI_KIND_SCAN) {
+            /* 스캔 지도 행 idx = 16칸: 새로 잰 칸만 덮어씀 (FFFF 는 이전 값 유지) */
+            uint8_t *dst = &g_img[idx * LIFI_MAX_PAYLOAD];
+            for (unsigned c = 0; c + 1 < p.len && c < LIFI_MAX_PAYLOAD; c += 2) {
+                uint16_t v = (uint16_t)(p.payload[c] | (p.payload[c + 1] << 8));
+                if (v > 1023) continue;
+                if (dst[c] != p.payload[c] || dst[c + 1] != p.payload[c + 1]) g_scan_changed = 1;
+                dst[c] = p.payload[c];
+                dst[c + 1] = p.payload[c + 1];
+            }
+            for (unsigned r = 0; r < 4; r++) g_dirty |= 1ULL << (idx * 4u + r);
+            g_have |= (uint16_t)(1u << idx);
+            unsigned done = 0;
+            for (unsigned i = 0; i < 256; i++)
+                if ((uint16_t)(g_img[2 * i] | (g_img[2 * i + 1] << 8)) <= 1023u) done++;
+            if (done == 256u && g_scan_changed && hScan) {
+                g_scan_changed = 0;
+                log_msg("scan: map 256/256 (tag %u) -> inference", tag);
+                xTaskNotifyGive(hScan);
+            }
+            if (g_have == 0xFFFFu) {
+                st.images++;
+                st.last_img_ms = (uint32_t)((xTaskGetTickCount() - g_img_t0) * portTICK_PERIOD_MS);
+            }
         } else {
             memcpy(&g_img[idx * LIFI_MAX_PAYLOAD], p.payload, p.len);
             for (unsigned r = 0; r < 4; r++) g_dirty |= 1ULL << (idx * 4u + r);
@@ -547,7 +581,6 @@ static void task_imageasm(void *arg)
                     con_write(b);
                     xSemaphoreGive(mtxConsole);
                 }
-                if (g_img_kind == LIFI_KIND_SCAN && hScan) xTaskNotifyGive(hScan);
             }
         }
         xSemaphoreGive(mtxImage);
@@ -604,13 +637,14 @@ static void task_display(void *arg)
             memcpy(gline + k, nd, 4);
             con_write(gline);
             xSemaphoreGive(mtxConsole);
-            if (g_hdmi_ok) { /* HDMI: 칸 색 (최솟값~최댓값을 색 지도로), 안 잰 칸은 회색 */
-                float span = (hi > lo) ? (float)(hi - lo) : 1.0f;
-                for (unsigned i = 0; i < 256; i++) {
-                    uint16_t v = (uint16_t)(rows[2 * i] | (rows[2 * i + 1] << 8));
-                    hd_wr(HD_CELL + 4u * i, v > 1023 ? 0x333u : scan_color444((float)(v - lo) / span));
-                }
+            if (g_hdmi_ok) { /* HDMI: ROI 강조 색 (가운데 빨강, 주변 바닥, 경계 부드럽게), 안 잰 칸은 회색 */
+                static uint16_t m16[16][16], c444[256];
+                for (unsigned i = 0; i < 256; i++) m16[i / 16][i % 16] = (uint16_t)(rows[2 * i] | (rows[2 * i + 1] << 8));
+                scan_display_444(m16, c444);
+                for (unsigned i = 0; i < 256; i++) hd_wr(HD_CELL + 4u * i, c444[i]);
             }
+            (void)lo;
+            (void)hi;
             shown_tag = tag;
             continue;
         }
@@ -966,6 +1000,14 @@ static void do_command(char *line)
             m.type = LINK_SCAN_CMD;
             m.arg = (uint8_t)sa;
             xQueueSend(qAck, &m, 0);
+            if (sa >= 1 && xSemaphoreTake(mtxImage, pdMS_TO_TICKS(50)) == pdTRUE) { /* 새 스캔: 지도 비움 */
+                if (g_img_kind == LIFI_KIND_SCAN) {
+                    memset(g_img, 0xFF, sizeof g_img);
+                    g_dirty = ~0ULL;
+                }
+                g_scan_changed = 0;
+                xSemaphoreGive(mtxImage);
+            }
             log_msg("scan %s -> Nucleo -> Uno", k);
         }
     } else if (!strcmp(cmd, "linktest")) {
