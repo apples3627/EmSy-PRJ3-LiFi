@@ -13,7 +13,7 @@ Uno에 저장한 64×64 흑백 그림(512 B)을 Nucleo가 패킷으로 나눠 LE
 | 문서 | 내용 |
 |---|---|
 | [docs/USAGE.md](docs/USAGE.md) | **사용법 한 장 정리**: 보드에 올리기, 켜는 순서, 뷰어, 명령, 수광부 점검, 거리 측정 |
-| [docs/SCAN_HDMI.md](docs/SCAN_HDMI.md) | **스캔 지도 → LiFi → Zybo CNN 분류 → PC·HDMI**: Uno 스캐너, 가중치 학습·업로드, HDMI 화면 |
+| [docs/SCAN_HDMI.md](docs/SCAN_HDMI.md) | **칸마다 측정 → LiFi → Zybo 높이 CNN → 높이 지도 (PC·HDMI)**: 기록 형식, 높이 CNN 학습·업로드, HDMI 화면 |
 | [docs/WIRING.md](docs/WIRING.md) | **배선**: 핀 표, BPW34+MCP6022 수광부, 2N7000 LED 구동, 점검표 |
 | [docs/BUILD_RUN.md](docs/BUILD_RUN.md) | **빌드와 켜는 법**: Windows TCL 원클릭 빌드, SD 부팅, Nucleo/Uno 기록, 켜는 순서, 문제 해결, 명령 |
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | 빛 프레임, 링크 UART, Uno SPI/I2C, 콘솔 줄 형식, PL 레지스터 맵 |

@@ -80,10 +80,13 @@ enum link_type {
 
 /* 페이로드 종류 (LINK_IMG_KIND) */
 #define LIFI_KIND_BITMAP 0u /* 64x64 흑백 1bpp (512 B) */
-#define LIFI_KIND_SCAN 1u   /* Uno 스캐너 16x16 uint16 LE (512 B), 조각 idx = 스캔 행, 0xFFFF = 아직 안 잰 칸 */
-#define LIFI_SCAN_N 16u
-#define LIFI_SCAN_NONE 0xFFFFu
-#define LIFI_SCAN_NODATA 0xFFFEu /* Nucleo가 이번에 이 행을 못 읽음: Zybo는 이전 값 유지 (새 스캔 신호 아님) */
+#define LIFI_KIND_MEAS 2u   /* Uno 측정 기록 흐름: 조각마다 독립 (아래 형식), 그림처럼 16조각을 모으지 않는다 */
+#define LIFI_SCAN_N 16u     /* 스캔 격자 16x16 */
+/* LIFI_KIND_MEAS 페이로드 32 B: first_n(LE 16) | count 0..7 | boot | 기록 7개 x 4 B (안 쓴 칸 0xFF)
+ * boot = Uno 부팅 횟수: 바뀌면 n 이 0부터 다시 시작한 것 (Zybo 중복 판정 초기화)
+ * 기록 = x | y<<4, ADC lo, ADC hi (0..1023), 스캔 번호. n = Uno 부팅 후 기록 순번 (칸을 잰 순서) */
+#define LIFI_MEAS_PER_FRAME 7u
+#define LIFI_MEAS_HDR 4u
 
 #define LIFI_WINDOW_MAX 8u
 #define LIFI_WINDOW_DEFAULT 4u

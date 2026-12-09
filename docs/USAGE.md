@@ -1,6 +1,6 @@
 # 사용법 한 장 정리
 
-자세한 내용: 빌드 [BUILD_RUN.md](BUILD_RUN.md), 배선 [WIRING.md](WIRING.md), 실험 [EXPERIMENTS.md](EXPERIMENTS.md), **스캔 지도·AI 분류·HDMI [SCAN_HDMI.md](SCAN_HDMI.md)**.
+자세한 내용: 빌드 [BUILD_RUN.md](BUILD_RUN.md), 배선 [WIRING.md](WIRING.md), 실험 [EXPERIMENTS.md](EXPERIMENTS.md), **측정 → 높이 CNN → 높이 지도·HDMI [SCAN_HDMI.md](SCAN_HDMI.md)**.
 
 ## 1. 코드를 바꾼 뒤 보드에 올리기
 
@@ -83,6 +83,6 @@ Nucleo 쪽 PC 터미널(115200)에서도 `laser on|off|HZ|data`를 쓸 수 있�
 
 **스캔 이미지**: 뷰어 `스캔 모드` → 칸 수·간격 설정 → 칸마다 센서를 옮기고 **스페이스**(1초 측정, Backspace = 되돌리기) → `저장` → `pc/logs/scan_*.csv`, `scan_*.png` (반사 지도, 보정이 있으면 깊이 지도). 자세히는 [EXPERIMENTS.md](EXPERIMENTS.md) M7-2.
 
-## 7. 스캔 지도 → Zybo AI → PC·HDMI
+## 7. 측정 → Zybo 높이 CNN → PC·HDMI
 
-Uno 시리얼에서 `s`(1회), `l`(연속), 또는 D2 버튼을 쓴다. 뷰어 왼쪽에 16×16 지도가 채워지고, 다 차면 `AI 분류`가 나온다. HDMI TX에 모니터를 꽂으면 같은 내용이 나온다. 가중치 학습과 업로드는 [SCAN_HDMI.md](SCAN_HDMI.md) 4절을 본다.
+뷰어 **스캔 1회 / 연속** 버튼(또는 Uno `s`/`l`, D2 버튼)으로 스캔한다. Uno가 칸을 잴 때마다 기록이 Zybo로 가고, Zybo가 바로 그 칸의 높이를 CNN으로 추정한다. 뷰어 왼쪽 지도가 한 칸씩 채워지고, HDMI TX에 모니터를 꽂으면 같은 지도가 나온다. 높이 CNN 학습과 업로드는 [SCAN_HDMI.md](SCAN_HDMI.md) 3.1절을 본다.

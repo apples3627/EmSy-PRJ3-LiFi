@@ -41,7 +41,7 @@
 | 0x23 | SET_TEST | Z → N | 레이저 시험: 0 데이터, 255 계속 켬, 254 계속 끔, 1~253 깜빡임 Hz (Nucleo 콘솔 `laser ...`로도 가능, 최대 2000 Hz) |
 | 0x24 | SCAN_CMD | Z → N | Uno 스캐너: 0 정지, 1 스캔 1회, 2 연속. Nucleo가 I2C `05 a`로 Uno에 전달 (Zybo 콘솔 `scan once|loop|stop`) |
 | 0x25 / 0x26 | SERVO_A / SERVO_B | Z → N | Uno D5 / D6 각도 0~180. B를 받으면 Nucleo가 SPI MOSI `0x48, A, B`로 Uno에 전달 (Zybo 콘솔 `servo A B`) |
-| 0x27 | PING | Z → N | 연결 점검 id. Nucleo가 PONG(0x32, N → Z, 같은 id)과 SPI_TEST(0x33, N → Z: bit0-4 정상 조각 0~16, bit5 스캐너 0x5B, bit6 I2C 응답, bit7 Uno 응답)로 답함 |
+| 0x27 | PING | Z → N | 연결 점검 id. Nucleo가 PONG(0x32, N → Z, 같은 id)과 SPI_TEST(0x33, N → Z: bit0-4 정상 조각 0~16, bit5 측정 Uno 0x5C, bit6 I2C 응답, bit7 Uno 응답)로 답함 |
 | 0x28 ~ 0x2B | RANGE_A0 / A1 / B0 / B1 | Z → N | 스캔 범위 D5 시작·끝, D6 시작·끝(도). B1을 받으면 Nucleo가 SPI MOSI `0x49, A0, A1, B0, B1`로 Uno에 전달 (Zybo 콘솔 `range A0 A1 B0 B1`) |
 | 0x30 | IMG_DONE | N → Z | tag |
 
@@ -59,7 +59,7 @@
 
 ### 2.2 그림 종류 (LINK_IMG_KIND = 0x31, N→Z)
 
-ARG = (kind << 4) | tag. Nucleo가 그림마다 첫 빛 프레임 전에 보낸다. kind 0은 64×64 1bpp 그림이다. kind 1은 Uno 스캐너의 16×16 uint16 LE 지도로, 조각 번호가 스캔 행이고 0xFFFF는 아직 안 잰 칸이다. 이 메시지를 모르는 이전 Zybo 소프트웨어는 무시한다. 스캐너 Uno는 I2C 상태 2번째 바이트를 0x81(bit7 = 스캐너)로 보낸다. 자세한 내용은 [SCAN_HDMI.md](SCAN_HDMI.md).
+ARG = (kind << 4) | tag. Nucleo가 그림마다 첫 빛 프레임 전에 보낸다. kind 0은 64×64 1bpp 그림(16조각을 모은다). kind 2(`LIFI_KIND_MEAS`)는 Uno 측정 기록 흐름이다: 조각마다 독립이고, 페이로드 32 B = first_n(LE 16) | count 0~7 | boot | 기록 7개 × 4 B (x\|y<<4, ADC lo, ADC hi, 스캔 번호). Zybo는 기록이 오는 즉시 높이 CNN으로 처리한다. 측정 Uno는 SPI 첫 바이트 0x5C, I2C 상태 2번째 바이트 0x82로 자신을 알린다. 자세한 내용은 [SCAN_HDMI.md](SCAN_HDMI.md).
 
 ## 3. Uno 인터페이스 (Nucleo가 마스터)
 
@@ -71,7 +71,7 @@ ARG = (kind << 4) | tag. Nucleo가 그림마다 첫 빛 프레임 전에 보낸�
 | 쓰기 `01 n` | SELECT | 그림 n 선택, 조각 0부터 |
 | 쓰기 `02 n` | TESTPAT | 시험 패턴 n (0 세로 줄무늬, 1 가로 줄무늬, 2 전부 켬, 3 바이트 카운터) |
 | 쓰기 `04 i` | SEEK | 다음 조각을 i로 (순서 복구) |
-| 쓰기 `05 a` | SCAN (I2C 없으면 SPI MOSI 둘째 바이트 `0x40|a`로 같은 명령, 첫 바이트 `0x80|행` = 이 행 요청, 스캐너 응답 첫 바이트 0x5B) | 스캐너(`lifi_scan_uno`)만: a = 0 정지, 1 스캔 1회, 2 연속 스캔. PC 뷰어 스캔 버튼 → Nucleo 콘솔 `scan once/loop/stop` → 이 명령 |
+| 쓰기 `05 a` | SCAN | 측정 Uno: a = 0 정지, 1 스캔 1회, 2 연속 스캔. I2C 선이 없으면 Nucleo가 같은 명령을 SPI MOSI 1번 바이트 `0x40\|a`로 보낸다 |
 
 ### 3.2 SPI (250 kHz, 모드 0, NSS = PB12 GPIO)
 
@@ -109,9 +109,9 @@ NSS를 내리고 80 µs 뒤 35 B를 바이트마다 60 µs 간격으로 읽는�
 | cpu / swload_permil / proc_us | PS CPU 점유율 % / PS 복호기 ISR 부하 ‰ / 프레임 처리 최대 시간 |
 | thr / amp / lock | 현재 문턱, 진폭 (XADC 코드), 클럭 잠금 |
 
-### 4.1 스캔 지도 줄
+### 4.1 측정·높이 줄
 
-`G tag 완료칸수 hex768`(지도, 칸마다 3자리, FFF = 안 잰 칸. LiFi 페이로드 칸 값 0xFFFF = 이번 스캔에서 아직 안 잰 칸, 0xFFFE = Nucleo가 이번에 못 읽은 행), `K tag cls 확률% 이름 추론µs [이름=확률% ...]`(CNN 결과, cls = -1 가중치 없음, 뒤 항목은 클래스별 확률).
+`Q seq`(새 스캔, 지도 비움), `P n x y adc h_mm us`(측정 1건 + Zybo CNN 높이 mm, 가중치가 없으면 `-`, 추론 µs), `U x y h_mm`(주변 칸 높이 다시 추정).
 
 ## 5. PL 레지스터 (AXI-Lite, 기본 주소 0x43C0_0000)
 

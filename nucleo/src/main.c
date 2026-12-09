@@ -93,7 +93,8 @@ static volatile uint8_t ui_rate = LIFI_RATE_DEFAULT;
 static volatile uint8_t cur_rate = LIFI_RATE_DEFAULT;
 static volatile uint8_t arq_on = 1;
 static volatile uint8_t midload_on;
-static volatile uint8_t uno_scan; /* 1: Uno가 스캐너(lifi_scan_uno) → 페이로드 = 16x16 스캔 지도 */
+static volatile uint8_t uno_scan; /* 1: Uno가 스캐너(lifi_scan_uno) → 페이로드 = 측정 기록 (LIFI_KIND_MEAS) */
+static uint16_t meas_next;        /* 다음에 Uno에 요청할 기록 순번 n */
 static volatile uint8_t uno_ok, link_state; /* 0 수립 중, 1 송신 중, 2 휴지 */
 /* PC "scan once|loop|stop" → Ui가 기록, Source 태스크가 I2C(0x05)로 Uno에 전달 (I2C는 Source만 쓴다) */
 #define SCAN_REQ_NONE 0xFFu
@@ -518,7 +519,7 @@ static int uno_cmd(uint8_t cmd, uint8_t arg)
 }
 
 /* Uno SPI 조각 한 번 읽기 (35 B). MOSI 0 = 0x80|idx (이 행을 이번 조각으로 보내 달라, 스캐너 Uno),
- * MOSI 1 = 0x40|a (스캔 명령, 없으면 0). MISO 0 = 0x5A 그림 Uno / 0x5B 스캔 Uno.
+ * MOSI 1 = 0x40|a (스캔 명령, 없으면 0). MISO 0 = 0x5A 그림 Uno / 0x5C 측정 Uno.
  * 반환: 0 정상 (out, *mark), -1 실패 (*mark = 받은 첫 바이트) */
 static int uno_spi_chunk_p(uint8_t idx, uint8_t cmd, const uint8_t *par, unsigned npar, uint8_t out[32], uint8_t *mark)
 {
@@ -534,7 +535,8 @@ static int uno_spi_chunk_p(uint8_t idx, uint8_t cmd, const uint8_t *par, unsigne
     *mark = b[0];
     uint8_t sum = 0;
     for (unsigned i = 1; i < 34; i++) sum = (uint8_t)(sum + b[i]);
-    if ((b[0] == 0x5A || b[0] == 0x5B) && (b[1] & 0x0Fu) == idx && sum == b[34]) {
+    /* 0x5A 그림 Uno: 조각 번호 확인. 0x5C 측정 Uno: MOSI 0 = 0x80|(n&0x7F) 요청, 조각 번호 없음 (count 0..7) */
+    if (((b[0] == 0x5A && (b[1] & 0x0Fu) == idx) || (b[0] == 0x5C && b[1] <= LIFI_MEAS_PER_FRAME)) && sum == b[34]) {
         if (out) memcpy(out, &b[2], 32);
         return 0;
     }
@@ -553,15 +555,17 @@ static void uno_probe(void)
     uno_i2c = (uno_status(st) == 0);
     if (uno_i2c) {
         uno_ok = 1;
-        uno_scan = (st[1] & 0x80u) ? 1u : 0u;
-        return;
+    } else {
+        uno_ok = 0;
     }
-    uno_ok = 0;
-    for (int k = 0; k < 3 && !uno_ok; k++) {
-        if (uno_spi_chunk(0, 0, NULL, &mark) == 0) uno_ok = 1;
-        else vTaskDelay(pdMS_TO_TICKS(10));
+    for (int k = 0; k < 3; k++) { /* SPI 첫 바이트로 종류 확인 (0x5C 측정 Uno / 0x5A 그림 Uno) */
+        if (uno_spi_chunk(0, 0, NULL, &mark) == 0) {
+            uno_ok = 1;
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
-    uno_scan = uno_ok && mark == 0x5B;
+    uno_scan = uno_ok && mark == 0x5C;
 }
 
 /* PC 스캔 요청을 Uno에 전달 (0 정지, 1 1회, 2 연속): I2C 05 a, I2C가 없으면 SPI MOSI 0x40|a */
@@ -592,15 +596,15 @@ static void uno_link_test(void)
     unsigned bad_mark = 0, bad_sum = 0;
     for (uint8_t row = 0; row < 16; row++) {
         if (uno_spi_chunk(row, 0, buf, &mark) == 0) good++;
-        else if (mark == 0x5A || mark == 0x5B) bad_sum++;
+        else if (mark == 0x5A || mark == 0x5C) bad_sum++;
         else bad_mark++;
-        if (mark == 0x5A || mark == 0x5B) any = 1;
-        if (mark == 0x5B) scan = 1;
+        if (mark == 0x5A || mark == 0x5C) any = 1;
+        if (mark == 0x5C) scan = 1;
     }
     uint8_t i2c = (uno_status(st) == 0);
     link_send(LINK_SPI_TEST, (uint8_t)(good | (scan << 5) | (i2c << 6) | (any << 7)));
     logln("linktest: UART PONG id=%u sent; SPI Uno %u/16 chunks ok (checksum/row err %u, no answer %u), %s, I2C %s",
-          ping_id, good, bad_sum, bad_mark, scan ? "scanner 0x5B" : any ? "picture Uno 0x5A" : "no Uno",
+          ping_id, good, bad_sum, bad_mark, scan ? "measurement Uno 0x5C" : any ? "picture Uno 0x5A" : "no Uno",
           i2c ? "yes" : "no");
     if (good) {
         uno_ok = 1;
@@ -645,7 +649,7 @@ static void uno_forward_scan_req(void)
     }
 }
 
-/* Uno 응답 35 B: 0x5A/0x5B | (img<<4|idx) | 데이터 32 | 합계(바이트 1..33)
+/* 그림 Uno 응답 35 B: 0x5A | (img<<4|idx) | 데이터 32 | 합계(바이트 1..33)
  * 스캐너 Uno는 MOSI로 요청한 행을 바로 보낸다. 그림 Uno는 번호가 다르면 I2C SEEK로 다시 맞춘다. */
 static int uno_read_chunk(uint8_t idx, uint8_t out[32])
 {
@@ -662,6 +666,49 @@ static int uno_read_chunk(uint8_t idx, uint8_t out[32])
     stats.spi_err++;
     xSemaphoreGive(lockStats);
     return -1;
+}
+
+/* 측정 Uno에서 다음 기록들을 읽어 프레임 페이로드로 (LIFI_KIND_MEAS 형식, Uno가 만든 그대로).
+ * 새 기록이 없으면 40 ms 간격으로 최대 0.5초 기다린 뒤 빈 프레임(count 0)을 보낸다: 링크 유지용,
+ * Zybo는 기록이 없는 프레임을 그냥 넘긴다. SPI 읽기가 계속 실패해도 count 0 (값을 만들지 않음). */
+static void uno_read_meas(uint8_t pay[32])
+{
+    TickType_t t0 = xTaskGetTickCount();
+    for (;;) {
+        int ok = -1;
+        uint8_t mark = 0;
+        for (int attempt = 0; attempt < 6 && ok != 0; attempt++) {
+            ok = uno_spi_chunk((uint8_t)(meas_next & 0x7Fu), 0, pay, &mark);
+            if (ok != 0) {
+                xSemaphoreTake(lockStats, portMAX_DELAY);
+                stats.spi_retry++;
+                xSemaphoreGive(lockStats);
+                vTaskDelay(pdMS_TO_TICKS(5));
+            }
+        }
+        if (ok != 0) {
+            xSemaphoreTake(lockStats, portMAX_DELAY);
+            stats.spi_err++;
+            xSemaphoreGive(lockStats);
+            memset(pay, 0xFF, 32);
+            pay[0] = (uint8_t)meas_next;
+            pay[1] = (uint8_t)(meas_next >> 8);
+            pay[2] = 0;
+            pay[3] = 0;
+            logln("src: SPI read of measurements failed -> empty frame (no records)");
+            return;
+        }
+        uint16_t first = (uint16_t)(pay[0] | (pay[1] << 8));
+        uint8_t cnt = pay[2];
+        if (cnt) {
+            meas_next = (uint16_t)(first + cnt);
+            return;
+        }
+        meas_next = first; /* Uno 재부팅 등: Uno가 알려 준 순번부터 */
+        if (xTaskGetTickCount() - t0 >= pdMS_TO_TICKS(500)) return; /* 빈 프레임 (링크 유지) */
+        uno_forward_scan_req();
+        vTaskDelay(pdMS_TO_TICKS(40));
+    }
 }
 
 /* Uno가 없을 때 내장 시험 패턴: 테두리 + 대각선 + 'N' */
@@ -706,7 +753,7 @@ static void task_src(void *arg)
         uint8_t st[4];
         uno_probe();
         if (!uno_ok) logln("src: Uno not answering (I2C and SPI) -> built-in test pattern");
-        else logln("src: Uno source = %s via %s", uno_scan ? "16x16 scan map (lifi_scan_uno)" : "pictures (lifi_uno)",
+        else logln("src: Uno source = %s via %s", uno_scan ? "measurement stream (lifi_scan_uno)" : "pictures (lifi_uno)",
                    uno_i2c ? "I2C+SPI" : "SPI only");
         xEventGroupSetBits(evLink, LNK_UNO_OK);
 
@@ -737,14 +784,13 @@ static void task_src(void *arg)
             uint8_t img = 0;
             uno_forward_scan_req();
             if (uno_ok && uno_i2c && uno_status(st) == 0) {
-                uno_scan = (st[1] & 0x80u) ? 1u : 0u;
                 img = st[2] & 0x7Fu;
                 uno_cmd(0x01, img); /* SELECT → Uno가 조각 0부터 준비 */
                 vTaskDelay(pdMS_TO_TICKS(20));
             }
             tag = (uint8_t)((tag + 1u) & 0x0Fu);
             /* Zybo에 이번 그림의 종류를 먼저 알림 (UART 0.4 ms, 첫 빛 프레임보다 훨씬 빠름) */
-            link_send(LINK_IMG_KIND, (uint8_t)((((uno_ok && uno_scan) ? LIFI_KIND_SCAN : LIFI_KIND_BITMAP) << 4) | tag));
+            link_send(LINK_IMG_KIND, (uint8_t)((((uno_ok && uno_scan) ? LIFI_KIND_MEAS : LIFI_KIND_BITMAP) << 4) | tag));
             link_state = 1;
             int lost = 0;
             for (uint8_t idx = 0; idx < LIFI_FRAMES_PER_IMG && !lost; idx++) {
@@ -760,19 +806,11 @@ static void task_src(void *arg)
                 uno_forward_scan_req(); /* 그림 한 장(수 초) 안에서도 바로 전달 */
                 if (!uno_ok) {
                     builtin_chunk(idx, pay); /* Uno 없음: 그림(BITMAP) 종류로 시험 패턴, 로그에 표시됨 */
+                } else if (uno_scan) {
+                    uno_read_meas(pay); /* 측정 기록 (새 기록이 올 때까지 최대 0.5초 기다림) */
                 } else if (uno_read_chunk(idx, pay) != 0) {
-                    if (uno_scan) {
-                        /* 스캔 지도에 시험 그림 바이트를 넣으면 ADC 값처럼 보인다 → 이 행은 LIFI_SCAN_NODATA(FFFE):
-                         * "이번엔 못 읽음, 이전 값 유지". FFFF(새 스캔의 안 잰 칸)와 구분한다. */
-                        for (unsigned k = 0; k < 32u; k += 2u) {
-                            pay[k] = (uint8_t)(LIFI_SCAN_NODATA & 0xFFu);
-                            pay[k + 1u] = (uint8_t)(LIFI_SCAN_NODATA >> 8);
-                        }
-                        logln("src: SPI read of scan row %u failed -> sent as no-data (FFFE, Zybo keeps old cells)", idx);
-                    } else {
-                        builtin_chunk(idx, pay);
-                        logln("src: SPI read of picture chunk %u failed -> test pattern chunk", idx);
-                    }
+                    builtin_chunk(idx, pay);
+                    logln("src: SPI read of picture chunk %u failed -> test pattern chunk", idx);
                 }
                 int s = -1;
                 for (int i = 0; i < (int)LIFI_WINDOW_MAX; i++) {

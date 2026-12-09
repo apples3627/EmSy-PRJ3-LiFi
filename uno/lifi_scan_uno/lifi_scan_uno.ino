@@ -2,10 +2,10 @@
 //
 // Based on EMB/arduino/register_freertos (servo scanner, register drivers, FreeRTOS).
 // Added for PRJ3:
-//   - lifi_link_slave.h: SPI slave (D10..D13) + I2C slave 0x42 (A4/A5). The Nucleo reads the
-//     scan map row by row (16 x uint16 per chunk) and sends it over the laser link to the Zybo.
-//     Cells of the running scan that are not measured yet read 0xFFFF, so the Zybo/PC/HDMI
-//     image fills in while the scan runs.
+//   - lifi_link_slave.h: SPI slave (D10..D13) + I2C slave 0x42 (A4/A5). Every measured cell is
+//     sent as it is (x, y, ADC record, no map on the Uno). The Nucleo forwards the records over the
+//     laser link; the Zybo estimates the height of each cell with a CNN as soon as it arrives and
+//     builds the 2D height map (PC viewer + HDMI).
 //   - l: continuous scanning (loop), D2 button: start one scan (or stop the loop).
 // USB serial output is unchanged (X,Y,ADC,Measure_us lines), so pc/scan_ml/capture_scans.py
 // still collects training data from the same sketch.
@@ -34,6 +34,7 @@ static int servo_a_right_us;
 static const uint8_t A_CAL_MARKER = 0xA7;
 // Separate version marker and record from the existing A-axis calibration.
 static const int CORNER_EEPROM_ADDR = 8;
+static const int BOOT_EEPROM_ADDR = 40;  // boot counter for the measurement stream (after corners 8..24)
 static const uint8_t CORNER_CAL_MARKER = 0xD1;
 struct ServoPose {
     uint16_t a;
@@ -62,12 +63,9 @@ static const int FULL_MAX_US = 2500;
 // rangeA0..rangeA1 on D5, row 0..15 maps rangeB0..rangeB1 on D6. Default 0..180 both.
 static uint8_t rangeA0 = 0, rangeA1 = 180, rangeB0 = 0, rangeB1 = 180;
 static int degToUs(int deg) { return FULL_MIN_US + (int)((long)(FULL_MAX_US - FULL_MIN_US) * deg / 180); }
-// 8-bit map (ADC / 4, 0xFF = not measured yet): 256 B instead of 512 B. With 512 B the RAM left for
-// FreeRTOS was too small and the scheduler could not create its timer task (sketch stopped at boot).
-// USB X,Y,ADC lines keep the full 10-bit value; the Nucleo/LiFi map sends v*4+2 (+-2 ADC).
-static volatile uint8_t scanMap[GRID][GRID];
-static inline uint8_t mapCell(uint16_t adc) { uint16_t v = adc >> 2; return v > 254 ? 254 : (uint8_t)v; }
-static inline uint16_t mapAdc(uint8_t v) { return (uint16_t)v * 4 + 2; }
+// No map is kept on the Uno: every measured cell is sent as one record (lifi_link_slave.h linkPush)
+// and the Zybo builds the height map. Running min/max only for the end-of-scan statistics.
+static uint16_t scanMinAdc = 1023, scanMaxAdc = 0;
 static SemaphoreHandle_t semBtn;
 static bool loopScan;
 static uint16_t overrunCount;
@@ -344,26 +342,8 @@ static void testSensor() {
 }
 
 static void printMap() {
-    uint16_t minADC = 1023;
-    uint16_t maxADC = 0;
-    RegisterSerial.println(F("\n===== RAW ADC MAP ====="));
-    RegisterSerial.print(F("Y/X"));
-    for (uint8_t col = 0; col < GRID; ++col) {
-        RegisterSerial.print(',');
-        RegisterSerial.print(col);
-    }
-    RegisterSerial.println();
-    for (uint8_t row = 0; row < GRID; ++row) {
-        RegisterSerial.print(row);
-        for (uint8_t col = 0; col < GRID; ++col) {
-            uint16_t value = mapAdc(scanMap[row][col]);  // stored as ADC/4 (+-2)
-            RegisterSerial.print(',');
-            RegisterSerial.print(value);
-            if (value < minADC) minADC = value;
-            if (value > maxADC) maxADC = value;
-        }
-        RegisterSerial.println();
-    }
+    uint16_t minADC = scanMinAdc;
+    uint16_t maxADC = scanMaxAdc;
     uint16_t drops;
     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { drops = uartDrops; }
     RegisterSerial.println(F("\n===== SCAN STATISTICS ====="));
@@ -433,7 +413,9 @@ static void scan_once() {
     RegisterSerial.print(cell_time_ms);
     RegisterSerial.println(F(" ms"));
     RegisterSerial.println(F("X,Y,ADC,Measure_us"));
-    linkNewScan();  // Nucleo/Zybo: new map, all cells unmeasured
+    linkNewScan();  // Zybo: new scan number -> new height map
+    scanMinAdc = 1023;
+    scanMaxAdc = 0;
     uint32_t t0 = registerMillis();
     laserWrite(false);
     goto_cell(0, 0);
@@ -463,7 +445,9 @@ static void scan_once() {
                 abortScan();
                 return;
             }
-            scanMap[row][col] = mapCell(adc);  // one byte: atomic for the SPI ISR
+            linkPush(col, row, adc);  // measurement as is -> Nucleo -> LiFi -> Zybo (height CNN)
+            if (adc < scanMinAdc) scanMinAdc = adc;
+            if (adc > scanMaxAdc) scanMaxAdc = adc;
             RegisterSerial.print(col);
             RegisterSerial.print(',');
             RegisterSerial.print(row);
@@ -618,9 +602,9 @@ static void processCommand(char *line) {
             RegisterSerial.println(loopScan ? F("Continuous scan ON (x to stop)") : F("Continuous scan OFF"));
             return;
         case 'n': {
-            uint16_t c, sh, i2;
+            uint16_t c, sh, i2, nw;
             uint8_t sq;
-            ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { c = linkChunks; sh = linkShort; i2 = linkI2c; sq = linkSeq; }
+            ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { c = linkChunks; sh = linkShort; i2 = linkI2c; sq = linkSeq; nw = linkWritten; }
             RegisterSerial.print(F("Nucleo link: chunks="));
             RegisterSerial.print(c);
             RegisterSerial.print(F(" short="));
@@ -628,7 +612,9 @@ static void processCommand(char *line) {
             RegisterSerial.print(F(" i2c="));
             RegisterSerial.print(i2);
             RegisterSerial.print(F(" scan_seq="));
-            RegisterSerial.println(sq);
+            RegisterSerial.print(sq);
+            RegisterSerial.print(F(" records="));
+            RegisterSerial.println(nw);
             return;
         }
         case 'x': laserWrite(false); center(); break;
@@ -839,9 +825,9 @@ void setup() {
         BOOT("FATAL: semBtn (heap)");
         registerFatal();
     }
-    for (uint8_t r = 0; r < GRID; ++r)
-        for (uint8_t c = 0; c < GRID; ++c) scanMap[r][c] = 0xFF;
-    linkSlaveInit(scanMap);
+    uint8_t boot = (uint8_t)(EEPROM.read(BOOT_EEPROM_ADDR) + 1);  // record numbers restart: tell the Zybo
+    EEPROM.write(BOOT_EEPROM_ADDR, boot);
+    linkSlaveInit(boot);
     BOOT("boot: Nucleo link (SPI slave, I2C 0x42) ok");
     DDRD &= ~_BV(PD2);
     PORTD |= _BV(PD2);  // internal pull-up

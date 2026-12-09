@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""LiFi 스캔 AI 뷰어 — Zybo 콘솔(PS UART1, 921600 bps)을 읽어
-레이저 광통신으로 받은 16x16 스캔 지도와 Zybo CNN 추론 결과, 링크 통계를 보여 준다.
-(HDMI 모니터가 없어도 추론 결과는 여기에 나온다.)
+"""LiFi 높이 지도 뷰어 — Zybo 콘솔(PS UART1, 921600 bps)을 읽어
+Uno 가 칸마다 잰 값(레이저 광통신으로 받은 그대로)과 Zybo CNN 이 바로 추정한 높이로 만든 16x16 높이 지도,
+링크 통계를 보여 준다. (HDMI 모니터가 없어도 여기에 나온다.)
 
     pip install pyserial
     python pc/lifi_viewer.py --zybo COM5                 # Windows
@@ -11,8 +11,9 @@
     python pc/lifi_viewer.py --zybo COM5 --uno COM8      # 시험용: 스캔 버튼을 Uno USB 에 직접
 
 Zybo 콘솔 줄 형식 (docs/PROTOCOL.md, docs/SCAN_HDMI.md):
-    G tag n hex768   스캔 지도 16x16 (칸마다 16진 3자리, FFF = 아직 안 잰 칸)
-    K tag cls conf name us [name=prob ...]   CNN 추론 결과 (cls -1 = 가중치 없음)
+    Q seq                    새 스캔 시작 (지도 비움)
+    P n x y adc h_mm us      측정 1건 (Uno 기록 순번 n, 칸, ADC) + Zybo CNN 높이(mm, "-" = 가중치 없음) + 추론 µs
+    U x y h_mm               새 측정 때문에 다시 추정된 주변 칸 높이
     I / R / D        그림(비트맵) 모드 줄: 이 뷰어에서는 표시하지 않음 (스캐너 Uno가 아닐 때)
     S k=v ...        1초 통계
     L text           로그
@@ -38,8 +39,6 @@ except ImportError:  # --replay 는 pyserial 없이도 된다
 
 CELL = 22               # 스캔 지도 한 칸 (px)
 MAP_PX = 16 * CELL
-# Zybo scan_class_rgb() 와 같은 클래스 색 (HDMI 화면과 같게)
-CLASS_COLORS = ["#3070c0", "#d04040", "#40b040", "#e0a020", "#9040c0", "#20b0b0", "#c0c0c0", "#806040"]
 HERE = os.path.dirname(os.path.abspath(__file__))
 import sys  # noqa: E402
 sys.path.insert(0, HERE)
@@ -137,7 +136,7 @@ class Reader(threading.Thread):
                     if line[:2] in ("Z ", "N ", "U "):  # 뷰어가 남긴 session_*.log 형식
                         src, line = line[0], line[2:]
                     self.q.put((src, line))
-                    time.sleep(0.002 if line.startswith(("R", "C")) else 0.05)
+                    time.sleep(0.002 if line.startswith(("R", "C", "P", "U")) else 0.05)
             return
         buf = b""
         while True:
@@ -196,11 +195,14 @@ class Viewer:
         self.csv = None
         self.history = []
         self.cap_lines = None
-        self.scan_tag = None
-        self.scan_saved_tag = None
-        self.ai_fp = open(os.path.join(logdir, f"ai_{stamp}.csv"), "w", newline="", encoding="utf-8")
-        self.ai_csv = csv.writer(self.ai_fp)
-        self.ai_csv.writerow(["t", "tag", "cls", "name", "conf_pct", "infer_us", "probs"])
+        self.adc = [None] * 256   # 칸 ADC (받은 그대로)
+        self.hmm = [None] * 256   # 칸 높이 mm (Zybo CNN), None = 없음
+        self.scan_seq = None
+        self.scan_saved = False
+        self.map_dirty = False  # 줄이 여러 개 와도 지도는 poll 한 번에 한 번만 다시 그림
+        self.h_fp = open(os.path.join(logdir, f"height_{stamp}.csv"), "w", newline="", encoding="utf-8")
+        self.h_csv = csv.writer(self.h_fp)
+        self.h_csv.writerow(["t", "line", "n", "x", "y", "adc", "height_mm", "infer_us"])
 
         root.title("LiFi 스캔 AI 뷰어" + (f"  [REPLAY: {os.path.basename(zybo.replay)} — 실시간 수신 아님]"
                                            if zybo.replay else ""))
@@ -212,7 +214,7 @@ class Viewer:
         root.rowconfigure(0, weight=1)
 
         bold = ("TkDefaultFont", 11, "bold")
-        ttk.Label(left, text="광통신으로 받은 스캔 지도  (Uno 스캐너 → Nucleo → 레이저 → Zybo)",
+        ttk.Label(left, text="높이 지도  (Uno 측정 → Nucleo → 레이저 → Zybo CNN, 칸마다 바로)",
                   font=bold).pack(anchor="w")
         self.canvas = tk.Canvas(left, width=MAP_PX, height=MAP_PX, bg="#202020", highlightthickness=0)
         self.canvas.pack(pady=(2, 0))
@@ -225,11 +227,15 @@ class Viewer:
         viewrow = ttk.Frame(left)
         viewrow.pack(anchor="w")
         ttk.Label(viewrow, text="표시").pack(side="left")
+        self.map_layer = tk.StringVar(value="height")
+        for label, val in [("높이 (CNN)", "height"), ("ADC", "adc")]:
+            ttk.Radiobutton(viewrow, text=label, value=val, variable=self.map_layer,
+                            command=self.draw_map).pack(side="left", padx=2)
+        ttk.Label(viewrow, text="|").pack(side="left", padx=2)
         self.map_view = tk.StringVar(value="smooth")
-        for label, val in [("측정값 부드럽게", "smooth"), ("측정값 격자·숫자", "grid")]:
+        for label, val in [("부드럽게", "smooth"), ("격자·숫자", "grid")]:
             ttk.Radiobutton(viewrow, text=label, value=val, variable=self.map_view,
                             command=self.draw_map).pack(side="left", padx=2)
-        self.map_vals = None
         self.map_photo = None
         scanrow = ttk.Frame(left)
         scanrow.pack(fill="x", pady=(2, 4))
@@ -258,20 +264,18 @@ class Viewer:
             ttk.Button(brow, text=label, command=lambda r=r: self.range_set(r)).pack(side="left", padx=1)
         ttk.Button(brow, text="범위 적용", command=self.range_send).pack(side="right", padx=1)
 
-        # ---- Zybo CNN 추론 결과 (K 줄) ----
-        ai = ttk.LabelFrame(left, text="Zybo AI 추론 결과 (PS CNN)", padding=6)
+        # ---- Zybo 높이 CNN 상태 (P 줄) ----
+        ai = ttk.LabelFrame(left, text="Zybo 높이 CNN (PS, 측정마다 바로 추론)", padding=6)
         ai.pack(fill="x", pady=2)
-        self.ai_class = tk.Label(ai, text="대기", font=("TkDefaultFont", 24, "bold"), bg="#404040", fg="white",
-                                 width=14, pady=6)
+        self.ai_class = tk.Label(ai, text="대기", font=("TkDefaultFont", 20, "bold"), bg="#404040", fg="white",
+                                 width=18, pady=4)
         self.ai_class.pack(fill="x")
-        self.ai_info = ttk.Label(ai, text="지도 256칸이 다 차면 Zybo가 추론한다", font=("TkDefaultFont", 10))
+        self.ai_info = ttk.Label(ai, text="측정이 오면 칸마다 높이를 추정한다", font=("TkDefaultFont", 10))
         self.ai_info.pack(anchor="w", pady=(3, 0))
-        self.prob_canvas = tk.Canvas(ai, width=MAP_PX - 14, height=24, bg="white", highlightthickness=0)
-        self.prob_canvas.pack(pady=2)
-        self.hdmi_label = ttk.Label(ai, text="HDMI: 상태 모름 (추론 결과는 HDMI 연결과 상관없이 여기 표시)",
+        self.hdmi_label = ttk.Label(ai, text="HDMI: 상태 모름 (높이 지도는 HDMI 연결과 상관없이 여기 표시)",
                                     font=("TkDefaultFont", 9), foreground="#555555")
         self.hdmi_label.pack(anchor="w")
-        ttk.Label(left, text="최근 추론").pack(anchor="w", pady=(4, 0))
+        ttk.Label(left, text="최근 측정").pack(anchor="w", pady=(4, 0))
         self.hist = tk.Listbox(left, height=5, font=("Courier", 10))
         self.hist.pack(fill="x")
         lt = ttk.Frame(left)
@@ -398,6 +402,9 @@ class Viewer:
                 self.raw_log.write(f"{src} {line}\n")
                 self.handle(src, line)
         self.raw_log.flush()
+        if self.map_dirty:
+            self.map_dirty = False
+            self.draw_map()
         self.root.after(30, self.poll)
 
     # ------------------------------------------------------------ 줄 처리
@@ -418,16 +425,13 @@ class Viewer:
             else:
                 self.cap_lines.append(line)
             return
-        if kind == "G" and line[1:2] == " ":
-            self.on_scan(line)
-            return
-        if kind == "K" and line[1:2] == " ":
-            self.on_infer(line)
+        if kind in "PUQ" and line[1:2] == " ":
+            self.on_meas(kind, line.split())
             return
         if kind in "IRD" and line[1:2] == " ":
             # 그림(비트맵) 모드: Uno가 스캐너 스케치가 아닐 때. 줄마다 쓰지 않고 시작/끝만 알린다.
             if kind == "I":
-                self.map_label.config(text=f"그림(비트맵) 수신 중 tag={line[2:]} — Uno에 lifi_scan_uno 를 올려야 스캔 지도가 온다")
+                self.map_label.config(text=f"그림(비트맵) 수신 중 tag={line[2:]} — Uno에 lifi_scan_uno 를 올려야 측정이 온다")
             elif kind == "D":
                 self.append(f"bitmap image done: {line[2:]} (이 뷰어는 스캔 지도만 표시)")
             return
@@ -476,54 +480,87 @@ class Viewer:
             return
         self.hdmi_label.config(text=msg, foreground=col)
 
-    def on_infer(self, line):
-        """K tag cls conf name us [name=prob ...] -> 결과 상자, 확률 막대, 최근 목록, ai_*.csv."""
-        p = line.split()
-        if len(p) < 6:
-            return
+    def on_meas(self, kind, p):
+        """Q seq / P n x y adc h_mm us / U x y h_mm -> 칸 값 갱신, 그림, height_*.csv."""
+        now = round(time.time(), 2)
         try:
-            tag, cls, conf, us = p[1], int(p[2]), int(p[3]), int(p[5])
-        except ValueError:
+            if kind == "Q":
+                self.scan_seq = p[1] if len(p) > 1 else None
+                self.adc = [None] * 256
+                self.hmm = [None] * 256
+                self.scan_saved = False
+                self.append(f"new scan {self.scan_seq}: height map cleared")
+                self.draw_map()
+                return
+            if kind == "U" and len(p) >= 4:
+                x, y, h = int(p[1]), int(p[2]), int(p[3])
+                self.hmm[y * 16 + x] = h
+                self.h_csv.writerow([now, "U", "", x, y, "", h, ""])
+                self.map_dirty = True
+                return
+            if kind == "P" and len(p) >= 7:
+                n, x, y, adc = int(p[1]), int(p[2]), int(p[3]), int(p[4])
+                h = None if p[5] == "-" else int(p[5])
+                us = int(p[6])
+            else:
+                return
+        except (ValueError, IndexError):
             return
-        name = p[4]
-        probs = []
-        for tok in p[6:]:
-            if "=" in tok:
-                n, v = tok.rsplit("=", 1)
-                try:
-                    probs.append((n, int(v)))
-                except ValueError:
-                    pass
-        if cls < 0:
-            self.ai_class.config(text="가중치 없음", bg="#404040")
-            self.ai_info.config(text="pc/scan_ml/export_weights.py 로 가중치를 넣고 build_sw.tcl → BOOT.BIN")
-            probs = []
+        i = y * 16 + x
+        self.adc[i] = adc
+        self.hmm[i] = h
+        self.h_csv.writerow([now, "P", n, x, y, adc, "" if h is None else h, us])
+        self.h_fp.flush()
+        if h is None:
+            self.ai_class.config(text="높이 모델 없음", bg="#404040")
+            self.ai_info.config(text="height_cnn_weights.h 가 없어 높이를 추정하지 않음 (ADC 만 표시)")
+            txt = f"{time.strftime('%H:%M:%S')}  n {n:>5}  ({x:2},{y:2})  ADC {adc:4}  높이 -"
         else:
-            self.ai_class.config(text=name, bg=CLASS_COLORS[cls % len(CLASS_COLORS)])
-            self.ai_info.config(text=f"확률 {conf} %   추론 {us} µs   지도 tag {tag}   {time.strftime('%H:%M:%S')}")
-        self.draw_probs(probs or ([(name, conf)] if cls >= 0 else []))
-        self.hist.insert(0, f"{time.strftime('%H:%M:%S')}  tag {tag:>2}  {name:<10} {conf:3d} %  {us} us")
+            self.ai_class.config(text=f"높이 {h / 10:.1f} cm", bg="#2c7a2c")
+            self.ai_info.config(text=f"칸 ({x},{y})  ADC {adc}  →  높이 {h / 10:.1f} cm   추론 {us} µs (주변 칸 포함)")
+            txt = f"{time.strftime('%H:%M:%S')}  n {n:>5}  ({x:2},{y:2})  ADC {adc:4}  {h / 10:6.1f} cm  {us} us"
+        self.hist.insert(0, txt)
         if self.hist.size() > 50:
             self.hist.delete(50, "end")
-        self.ai_csv.writerow([round(time.time(), 2), tag, cls, name, conf, us,
-                              " ".join(f"{n}={v}" for n, v in probs)])
-        self.ai_fp.flush()
-        self.append(f"AI: tag {tag} -> {name} {conf} % ({us} us)")
+        self.map_dirty = True
+        done = sum(v is not None for v in self.adc)
+        if done == 256 and not self.scan_saved:
+            self.scan_saved = True
+            self.save_maps()
+
+    def save_maps(self):
+        path = os.path.join(self.logdir, ("replay_" if self.zybo.replay else "") + time.strftime("zmap_%Y%m%d_%H%M%S.csv"))
+        with open(path, "w", encoding="utf-8") as fp:
+            fp.write("# adc (received), then height_mm (Zybo CNN, empty = none)\nY/X," + ",".join(map(str, range(16))) + "\n")
+            for grid in (self.adc, self.hmm):
+                for y in range(16):
+                    fp.write(f"{y}," + ",".join("" if v is None else str(v) for v in grid[16 * y:16 * y + 16]) + "\n")
+        self.append(f"256 cells: map saved {path}")
 
     def draw_map(self):
-        """마지막 G 지도를 그림. 색 = 측정 ADC 의 최솟값~최댓값 (Zybo HDMI 와 같은 색 지도), 회색 = 안 잰 칸.
+        """높이(CNN, mm) 또는 받은 ADC 지도. 색 = 지금 있는 값의 최솟값~최댓값, 회색 = 값 없음.
+        높이 표시인데 높이가 하나도 없으면(가중치 없음) ADC 를 대신 그리고 그렇다고 적는다.
         "부드럽게"는 칸 색 사이를 이중 선형 보간만 한다 (값을 바꾸거나 더하지 않음)."""
-        vals = self.map_vals
-        if vals is None:
-            return
+        layer = self.map_layer.get()
+        vals = self.hmm if layer == "height" else self.adc
+        note = ""
+        if layer == "height" and all(v is None for v in self.hmm) and any(v is not None for v in self.adc):
+            vals, note = self.adc, "  (높이 없음 → ADC 표시)"
         c = self.canvas
         c.delete("scan")
-        ok = [v for v in vals if v <= 1023]
-        lo, hi = (min(ok), max(ok)) if ok else (0, 1)
+        ok = [v for v in vals if v is not None]
+        done = sum(v is not None for v in self.adc)
+        self.prog["value"] = done
+        rng = (f"{min(ok)}~{max(ok)}" + (" mm" if vals is self.hmm else "")) if ok else "-"
+        self.map_label.config(text=f"스캔 {self.scan_seq if self.scan_seq is not None else '-'}   받은 칸 {done}/256   "
+                                   f"{'높이' if vals is self.hmm else 'ADC'} {rng}{note}")
+        if not ok:
+            return
+        lo, hi = min(ok), max(ok)
         span = (hi - lo) or 1
         if self.map_view.get() == "smooth":
             n = MAP_PX // 4  # 보간 해상도, 4배 확대해서 표시
-            cells = [(85, 85, 85) if v > 1023 else
+            cells = [(85, 85, 85) if v is None else
                      tuple(int(lifi_scan._color((v - lo) / span)[k:k + 2], 16) for k in (1, 3, 5)) for v in vals]
             ph = tk.PhotoImage(width=n, height=n)
             ph.put(" ".join(bilinear_rows(cells, n)), to=(0, 0))
@@ -533,54 +570,13 @@ class Viewer:
         cs = CELL
         for i, v in enumerate(vals):
             y, x = divmod(i, 16)
-            fill = "#555555" if v > 1023 else lifi_scan._color((v - lo) / span)
+            fill = "#555555" if v is None else lifi_scan._color((v - lo) / span)
             c.create_rectangle(x * cs, y * cs, (x + 1) * cs, (y + 1) * cs, fill=fill, outline="#222222", tags="scan")
-            if v <= 1023:
-                c.create_text(x * cs + cs / 2, y * cs + cs / 2, text=str(v), font=("TkDefaultFont", 7),
+            if v is not None:
+                txt = f"{v / 10:.0f}" if vals is self.hmm else str(v)  # 높이는 cm (반올림), ADC 는 그대로
+                c.create_text(x * cs + cs / 2, y * cs + cs / 2, text=txt, font=("TkDefaultFont", 7),
                               fill="white" if (v - lo) / span < 0.5 else "black", tags="scan")
 
-    def draw_probs(self, probs):
-        c = self.prob_canvas
-        c.delete("all")
-        W = int(c["width"])
-        h = 20
-        c.config(height=max(1, len(probs)) * (h + 4))
-        for i, (n, v) in enumerate(probs):
-            y = i * (h + 4) + 2
-            c.create_rectangle(90, y, W - 40, y + h, fill="#eeeeee", outline="")
-            c.create_rectangle(90, y, 90 + (W - 130) * v / 100, y + h, fill=CLASS_COLORS[i % len(CLASS_COLORS)],
-                               outline="")
-            c.create_text(4, y + h / 2, anchor="w", text=n, font=("TkDefaultFont", 10))
-            c.create_text(W - 4, y + h / 2, anchor="e", text=f"{v} %", font=("TkDefaultFont", 10))
-
-    def on_scan(self, line):
-        """G tag n_done hex768: 16x16 ADC (FFF = 아직 안 잰 칸) -> 캔버스에 색 칸, 완성되면 CSV 저장."""
-        p = line.split()
-        if len(p) < 4 or len(p[3]) < 768:
-            return
-        tag, done, hx = p[1], int(p[2]), p[3]
-        if tag != self.scan_tag:  # 새 스캔: 이전 추론 결과는 흐리게
-            self.scan_tag = tag
-            if self.ai_class["text"] not in ("대기", "가중치 없음"):
-                self.ai_class.config(bg="#808080")
-                self.ai_info.config(text=f"새 지도 tag {tag} 수신 중 — 이전 결과: {self.ai_class['text']}")
-        vals = [int(hx[3 * i:3 * i + 3], 16) for i in range(256)]
-        ok = [v for v in vals if v <= 1023]
-        lo, hi = (min(ok), max(ok)) if ok else (0, 1)
-        self.map_vals = vals
-        self.draw_map()
-        self.prog["value"] = done
-        self.map_label.config(text=f"스캔 지도 tag={tag}   받은 칸 {done}/256   ADC {lo}~{hi}"
-                                   + ("   → 완성, 추론 대기" if done == 256 else ""))
-        # Zybo 는 여러 장에 걸쳐 칸을 합쳐 보내므로, 256칸이 다 찬 지도가 바뀌었을 때만 저장
-        if done == 256 and self.scan_saved_tag != vals:
-            self.scan_saved_tag = vals
-            path = os.path.join(self.logdir, ("replay_" if self.zybo.replay else "") + time.strftime("zscan_%Y%m%d_%H%M%S.csv"))
-            with open(path, "w", encoding="utf-8") as fp:
-                fp.write("Y/X," + ",".join(str(i) for i in range(16)) + "\n")
-                for y in range(16):
-                    fp.write(f"{y}," + ",".join(str(v) for v in vals[16 * y:16 * y + 16]) + "\n")
-            self.append(f"scan map saved (LiFi 수신): {path}")
 
     def on_stats(self, s):
         if not s:

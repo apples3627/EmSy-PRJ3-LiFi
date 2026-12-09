@@ -39,7 +39,7 @@
 #include "lifi_mdec.h"
 #include "lifi_proto.h"
 #include "lifi_regs.h"
-#include "scan_cnn.h"
+#include "height_cnn.h"
 
 #ifndef CONSOLE_BAUD
 #define CONSOLE_BAUD 921600U
@@ -96,7 +96,7 @@ static EventGroupHandle_t evSys;       /* 시스템 상태 비트 */
 static TimerHandle_t tmrStats;         /* 1초 auto-reload */
 static TimerHandle_t tmrAck[LIFI_WINDOW_MAX]; /* ACK 지연 주입 one-shot */
 static TaskHandle_t hLogger;
-static TaskHandle_t hScan;             /* ScanAI: ImageAsm 이 스캔 지도 완성 시 알림 */
+static QueueHandle_t qMeas;            /* ImageAsm → Height: Uno 측정 기록 (칸마다 1건) */
 
 #define EV_LINK_UP (1U << 0)
 #define EV_SELFTEST (1U << 1)
@@ -111,16 +111,20 @@ static volatile uint8_t g_mon = 1; /* 1: 수광 값 M 줄을 0.1초마다 출력
 
 /* 그림 버퍼 (mtxImage) */
 static uint8_t g_img[LIFI_IMG_BYTES];
-static uint8_t g_img_prev[LIFI_IMG_BYTES]; /* 새 tag 직전 버퍼 (스캔 지도 합치기용) */
 static uint64_t g_dirty;
 static uint16_t g_have;
 static int g_tag = -1;
 static TickType_t g_img_t0;
 static uint8_t g_img_kind = LIFI_KIND_BITMAP; /* 지금 버퍼의 종류 (LINK_IMG_KIND) */
-/* 스캔 지도는 그림(tag)이 바뀌어도 지우지 않고 합친다: 새로 잰 칸(≠FFFF)만 덮어쓰고, 못 받은 행·안 잰 칸은
- * 이전 값을 유지 → 몇 장에 걸쳐 256칸을 채운다. PC 의 scan once/loop 명령 때만 비운다. */
-static uint8_t g_scan_changed; /* 마지막 추론 뒤로 바뀐 칸 있음 */
-static volatile uint8_t g_kind_next = 0xFF;   /* LinkRx: (kind<<4)|tag, 0xFF = 아직 없음 */
+/* 측정 기록 → 높이 지도 (Height 태스크만 씀). 칸마다 받은 ADC 와 CNN 이 추정한 높이 */
+typedef struct {
+    uint16_t n;   /* Uno 기록 순번 */
+    uint16_t adc; /* 0..1023 */
+    uint8_t x, y; /* 칸 */
+    uint8_t seq;  /* 스캔 번호 (바뀌면 새 지도) */
+    uint8_t boot; /* Uno 부팅 횟수 (바뀌면 n 이 0부터 다시) */
+} meas_t;
+static volatile uint8_t g_meas_reset = 1; /* 1: 다음 기록에서 지도를 비움 (부팅, PC scan once/loop) */static volatile uint8_t g_kind_next = 0xFF;   /* LinkRx: (kind<<4)|tag, 0xFF = 아직 없음 */
 
 /* ------------------------------------------------------------------ HDMI (PL hdmi_scan_out) */
 #ifdef LIFI_HDMI_BASE
@@ -144,6 +148,7 @@ typedef struct {
     uint32_t proc_us_max;
     uint32_t sw_isr, sw_cycles;
     uint32_t ack_overrun;
+    uint32_t meas_drop; /* 측정 기록 큐가 차서 버린 수 */
 } stats_t;
 static stats_t st;
 static volatile uint32_t g_idle_cnt;
@@ -524,58 +529,31 @@ static void task_imageasm(void *arg)
         if ((int)tag != g_tag) {
             g_tag = tag;
             g_have = 0;
-            memcpy(g_img_prev, g_img, sizeof g_img);
             memset(g_img, 0, sizeof g_img);
             g_dirty = ~0ULL;
             g_img_t0 = xTaskGetTickCount();
-            uint8_t prev_kind = g_img_kind;
             uint8_t kn = g_kind_next;
             if (kn != 0xFF && (kn & 0x0Fu) == tag) g_img_kind = (uint8_t)(kn >> 4);
             if (xEventGroupGetBits(evSys) & EV_SELFTEST) {
-                g_img_kind = LIFI_KIND_BITMAP; /* 자체 시험 프레임은 스캔 지도·추론에 넣지 않는다 */
+                g_img_kind = LIFI_KIND_BITMAP; /* 자체 시험 프레임은 측정 기록으로 읽지 않는다 */
             }
-            if (g_img_kind == LIFI_KIND_SCAN && prev_kind == LIFI_KIND_SCAN) {
-                memcpy(g_img, g_img_prev, sizeof g_img); /* 스캔 지도: 받은 칸 유지 */
-            } else if (g_img_kind == LIFI_KIND_SCAN) {
-                memset(g_img, 0xFF, sizeof g_img); /* 안 잰 칸 */
-            }
-            log_msg("image: new tag %u (%s)", tag, g_img_kind == LIFI_KIND_SCAN ? "scan map" : "picture");
+            if (g_img_kind != LIFI_KIND_MEAS) log_msg("image: new tag %u (picture)", tag);
         }
         if ((g_have & (1u << idx)) && !p.bad) {
             st.dups++; /* 재전송 중복: 그림에 반영하지 않음 (ACK는 이미 다시 보냄) */
-        } else if (g_img_kind == LIFI_KIND_SCAN) {
-            /* 스캔 지도 행 idx = 16칸: 새로 잰 칸만 덮어씀 (FFFF 는 이전 값 유지).
-             * 새 스캔 판별: Uno 는 스캔을 시작할 때 모든 칸을 FFFF 로 만들고, 한 스캔 안에서는 잰 칸을 다시
-             * FFFF 로 되돌리지 않는다. 그래서 이미 값이 있는 칸에 FFFF 가 오면 새 스캔이 시작된 것이다 →
-             * 지도를 비우고 새로 채운다. 이렇게 해서 추론은 항상 한 번의 스캔에서 잰 256칸만 쓴다. */
-            uint8_t *dst = &g_img[idx * LIFI_MAX_PAYLOAD];
-            for (unsigned c = 0; c + 1 < p.len && c < LIFI_MAX_PAYLOAD; c += 2) {
-                uint16_t v = (uint16_t)(p.payload[c] | (p.payload[c + 1] << 8));
-                uint16_t old = (uint16_t)(dst[c] | (dst[c + 1] << 8));
-                if (v == LIFI_SCAN_NONE && old <= 1023u) { /* FFFE(못 읽은 행)는 새 스캔으로 보지 않음 */
-                    memset(g_img, 0xFF, sizeof g_img);
-                    g_dirty = ~0ULL;
-                    g_scan_changed = 0;
-                    log_msg("scan: new scan detected (row %u reset by Uno) -> map cleared", idx);
-                    break;
-                }
-            }
-            for (unsigned c = 0; c + 1 < p.len && c < LIFI_MAX_PAYLOAD; c += 2) {
-                uint16_t v = (uint16_t)(p.payload[c] | (p.payload[c + 1] << 8));
-                if (v > 1023) continue;
-                if (dst[c] != p.payload[c] || dst[c + 1] != p.payload[c + 1]) g_scan_changed = 1;
-                dst[c] = p.payload[c];
-                dst[c + 1] = p.payload[c + 1];
-            }
-            for (unsigned r = 0; r < 4; r++) g_dirty |= 1ULL << (idx * 4u + r);
+        } else if (g_img_kind == LIFI_KIND_MEAS) {
+            /* 측정 기록 프레임: 받은 기록을 그대로 Height 태스크로 (지도를 모으지 않고 칸마다 바로 추론) */
             g_have |= (uint16_t)(1u << idx);
-            unsigned done = 0;
-            for (unsigned i = 0; i < 256; i++)
-                if ((uint16_t)(g_img[2 * i] | (g_img[2 * i + 1] << 8)) <= 1023u) done++;
-            if (done == 256u && g_scan_changed && hScan) {
-                g_scan_changed = 0;
-                log_msg("scan: map 256/256 (tag %u) -> inference", tag);
-                xTaskNotifyGive(hScan);
+            if (!p.bad && p.len >= LIFI_MEAS_HDR) {
+                uint16_t first = (uint16_t)(p.payload[0] | (p.payload[1] << 8));
+                unsigned cnt = p.payload[2];
+                for (unsigned k = 0; k < cnt && k < LIFI_MEAS_PER_FRAME && LIFI_MEAS_HDR + 4u * k + 3u < p.len; k++) {
+                    const uint8_t *r = &p.payload[LIFI_MEAS_HDR + 4u * k];
+                    meas_t m = {(uint16_t)(first + k), (uint16_t)(r[1] | (r[2] << 8)), (uint8_t)(r[0] & 15u),
+                                (uint8_t)(r[0] >> 4), r[3], p.payload[3]};
+                    if (m.adc > 1023u) continue; /* 형식 오류: 버림 (값을 만들지 않음) */
+                    if (xQueueSend(qMeas, &m, 0) != pdTRUE) st.meas_drop++;
+                }
             }
             if (g_have == 0xFFFFu) {
                 st.images++;
@@ -609,7 +587,6 @@ static void task_display(void *arg)
     uint8_t rows[LIFI_IMG_BYTES];
     TickType_t last = xTaskGetTickCount();
     int shown_tag = -2;
-    static char gline[16 + 3 * 256 + 4];
     for (;;) {
         vTaskDelayUntil(&last, pdMS_TO_TICKS(100));
         if (xSemaphoreTake(mtxImage, pdMS_TO_TICKS(50)) != pdTRUE) continue;
@@ -625,41 +602,8 @@ static void task_display(void *arg)
             continue;
         }
         xSemaphoreGive(mtxImage);
-        if (d && kind == LIFI_KIND_SCAN) {
-            /* G tag n_done hex(3자리 x 256, 행 우선), FFF = 안 잰 칸 */
-            uint16_t lo = 0xFFFF, hi = 0;
-            unsigned done = 0;
-            int k = snprintf(gline, sizeof gline, "G %d ", tag);
-            char *q = gline + k + 4; /* n_done 자리 "NNN " 뒤 */
-            for (unsigned i = 0; i < 256; i++) {
-                uint16_t v = (uint16_t)(rows[2 * i] | (rows[2 * i + 1] << 8));
-                if (v > 1023) v = 0xFFF;
-                else {
-                    done++;
-                    if (v < lo) lo = v;
-                    if (v > hi) hi = v;
-                }
-                *q++ = hx[(v >> 8) & 15];
-                *q++ = hx[(v >> 4) & 15];
-                *q++ = hx[v & 15];
-            }
-            *q++ = '\r';
-            *q++ = '\n';
-            *q = 0;
-            char nd[5];
-            snprintf(nd, sizeof nd, "%3u ", done);
-            memcpy(gline + k, nd, 4);
-            con_write(gline);
+        if (kind == LIFI_KIND_MEAS) { /* 측정 기록은 Height 태스크가 P/U 줄과 HDMI 로 낸다 */
             xSemaphoreGive(mtxConsole);
-            if (g_hdmi_ok) { /* HDMI: 받은 ADC 값을 최솟값~최댓값 색 지도로, 안 잰 칸은 회색 */
-                static uint16_t m16[16][16], c444[256];
-                for (unsigned i = 0; i < 256; i++) m16[i / 16][i % 16] = (uint16_t)(rows[2 * i] | (rows[2 * i + 1] << 8));
-                scan_display_444(m16, c444);
-                for (unsigned i = 0; i < 256; i++) hd_wr(HD_CELL + 4u * i, c444[i]);
-            }
-            (void)lo;
-            (void)hi;
-            shown_tag = tag;
             continue;
         }
         if (d && g_hdmi_ok) { /* HDMI: 64x64 그림, 1행 = 8 B = 2 워드 */
@@ -696,65 +640,134 @@ static void task_display(void *arg)
     }
 }
 
-/* ------------------------------------------------------------------ 태스크: ScanAI */
-/* 스캔 지도 1장이 다 모이면 CNN 으로 분류: K tag cls conf% name us (C 는 캡처 줄이라 K)
- * 1초마다 HDMI 모니터 연결(HPD)이 바뀌었는지도 확인한다. */
-static void task_scanai(void *arg)
+/* ------------------------------------------------------------------ 태스크: Height */
+/* Uno 측정 기록이 오는 즉시: 칸 ADC 저장 → CNN 으로 그 칸과 주변(반지름 2) 측정 칸의 높이 추정 → PC 줄 + HDMI.
+ *   Q seq                       새 스캔 (지도 비움)
+ *   P n x y adc h_mm us         새 측정 1건, 그 칸 높이(mm, 가중치 없으면 "-"), 이번 추론 시간(µs)
+ *   U x y h_mm                  주변 칸 높이가 새 측정 때문에 다시 추정됨
+ * 1초마다 HDMI 모니터 연결(HPD)과 linktest 응답 시간 초과도 확인한다. */
+static uint16_t g_adc[HCNN_GRID][HCNN_GRID];
+static int16_t g_hmm[HCNN_GRID][HCNN_GRID]; /* 높이 mm, INT16_MIN = 없음 */
+#define HMM_NONE ((int16_t)-32768)
+
+static void hdmi_height_cells(void)
+{
+    if (!g_hdmi_ok) return;
+    /* 가중치 있음: 높이(학습 범위)를 색으로. 없음: 받은 ADC 의 최솟값~최댓값. 안 잰 칸 회색 */
+    int trained = height_cnn_trained();
+    float lo = 0.0f, hi = 1.0f;
+    if (trained) {
+        height_cnn_range(&lo, &hi);
+        lo *= 10.0f;
+        hi *= 10.0f;
+    } else {
+        lo = 1023.0f;
+        hi = 0.0f;
+        for (unsigned i = 0; i < 256; i++) {
+            uint16_t v = g_adc[i / 16][i % 16];
+            if (v <= 1023u) {
+                if (v < lo) lo = v;
+                if (v > hi) hi = v;
+            }
+        }
+    }
+    float span = (hi > lo) ? hi - lo : 1.0f;
+    unsigned done = 0;
+    for (unsigned i = 0; i < 256; i++) {
+        uint16_t v = g_adc[i / 16][i % 16];
+        int16_t h = g_hmm[i / 16][i % 16];
+        uint32_t c = 0x333u;
+        if (v <= 1023u) {
+            done++;
+            if (trained && h != HMM_NONE) c = height_color444(((float)h - lo) / span);
+            else if (!trained) c = height_color444(((float)v - lo) / span);
+        }
+        hd_wr(HD_CELL + 4u * i, c);
+    }
+    hd_wr(HD_CLASS_RGB, trained ? 0x40B040u : 0x404040u); /* 초록 = 높이 CNN 동작, 회색 = 가중치 없음 */
+    hd_wr(HD_CONF, done * 255u / 256u);                   /* 막대 = 받은 칸 수 */
+}
+
+static void task_height(void *arg)
 {
     (void)arg;
-    static uint16_t map[16][16];
     uint32_t last_hpd = 2;
+    int cur_seq = -1, have_n = 0, cur_boot = -1;
+    uint16_t last_n = 0;
+    TickType_t last_chk = xTaskGetTickCount();
     for (;;) {
-        uint32_t got = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
-        if (g_ping_wait) {
-            XTime tn;
-            XTime_GetTime(&tn);
-            if (tn - g_ping_t0 > 2u * COUNTS_PER_SECOND) {
-                g_ping_wait = 0;
-                log_msg("linktest: UART FAIL - no PONG from Nucleo in 2 s (check Zybo JE TX/RX <-> Nucleo PA10/PA9, GND, Nucleo firmware)");
+        meas_t m;
+        BaseType_t got = xQueueReceive(qMeas, &m, pdMS_TO_TICKS(200));
+        if (xTaskGetTickCount() - last_chk >= pdMS_TO_TICKS(1000)) {
+            last_chk = xTaskGetTickCount();
+            if (g_ping_wait) {
+                XTime tn;
+                XTime_GetTime(&tn);
+                if (tn - g_ping_t0 > 2u * COUNTS_PER_SECOND) {
+                    g_ping_wait = 0;
+                    log_msg("linktest: UART FAIL - no PONG from Nucleo in 2 s (check Zybo JE TX/RX <-> Nucleo PA10/PA9, GND, Nucleo firmware)");
+                }
+            }
+            if (g_hdmi_ok) {
+                uint32_t hpd = hd_rd(HD_STATUS) & HD_STATUS_HPD;
+                if (hpd != last_hpd) {
+                    log_msg("hdmi: monitor %s", hpd ? "connected (640x480 60 Hz)" : "not connected");
+                    last_hpd = hpd;
+                }
             }
         }
-        if (g_hdmi_ok) {
-            uint32_t hpd = hd_rd(HD_STATUS) & HD_STATUS_HPD;
-            if (hpd != last_hpd) {
-                log_msg("hdmi: monitor %s", hpd ? "connected (640x480 60 Hz)" : "not connected");
-                last_hpd = hpd;
+        if (got != pdTRUE) continue;
+        /* 같은 기록이 두 번 오면(겹친 요청) 한 번만 쓴다. Uno 가 다시 켜지면(boot 바뀜) 순번이 0부터 */
+        if ((int)m.boot != cur_boot) {
+            cur_boot = m.boot;
+            have_n = 0;
+            g_meas_reset = 1;
+        }
+        int16_t dn = (int16_t)(m.n - last_n);
+        if (have_n && dn <= 0) continue;
+        have_n = 1;
+        last_n = m.n;
+        char b[64];
+        if (g_meas_reset || (int)m.seq != cur_seq) {
+            g_meas_reset = 0;
+            cur_seq = m.seq;
+            for (unsigned i = 0; i < 256; i++) {
+                g_adc[i / 16][i % 16] = HCNN_NONE;
+                g_hmm[i / 16][i % 16] = HMM_NONE;
+            }
+            snprintf(b, sizeof b, "Q %u\r\n", m.seq);
+            if (xSemaphoreTake(mtxConsole, pdMS_TO_TICKS(50)) == pdTRUE) {
+                con_write(b);
+                xSemaphoreGive(mtxConsole);
             }
         }
-        if (!got) continue;
-        int tag;
-        if (xSemaphoreTake(mtxImage, pdMS_TO_TICKS(50)) != pdTRUE) continue;
-        tag = g_tag;
-        for (unsigned i = 0; i < 256; i++) map[i / 16][i % 16] = (uint16_t)(g_img[2 * i] | (g_img[2 * i + 1] << 8));
-        xSemaphoreGive(mtxImage);
-        int valid = 1;
-        for (unsigned i = 0; i < 256; i++) {
-            if (map[i / 16][i % 16] > 1023) valid = 0;
-        }
-        if (!valid) {
-            log_msg("scan: tag %d has unmeasured cells (scan still running) -> no inference", tag);
-            continue;
-        }
-        scan_result_t r;
+        g_adc[m.y][m.x] = m.adc;
+        /* 새 칸과 반지름 2 안의 측정 칸을 다시 추정 (그 칸들의 입력 5x5 에 새 칸이 들어가므로) */
+        static char out[24 * 26];
+        int k = 0;
         XTime t0, t1;
         XTime_GetTime(&t0);
-        scan_cnn_run(map, &r);
+        int16_t own = HMM_NONE;
+        for (int dy = -HCNN_R; dy <= HCNN_R; dy++)
+            for (int dx = -HCNN_R; dx <= HCNN_R; dx++) {
+                int x = m.x + dx, y = m.y + dy;
+                float h;
+                if (height_cnn_cell(g_adc, x, y, &h) != 0) continue;
+                int16_t hm = (int16_t)(h * 10.0f + (h >= 0.0f ? 0.5f : -0.5f));
+                if (dx == 0 && dy == 0) own = hm;
+                else if (hm != g_hmm[y][x]) k += snprintf(out + k, sizeof out - (size_t)k, "U %d %d %d\r\n", x, y, hm);
+                g_hmm[y][x] = hm;
+            }
         XTime_GetTime(&t1);
         unsigned us = (unsigned)((t1 - t0) / (COUNTS_PER_SECOND / 1000000U));
+        if (own != HMM_NONE) snprintf(b, sizeof b, "P %u %u %u %u %d %u\r\n", m.n, m.x, m.y, m.adc, own, us);
+        else snprintf(b, sizeof b, "P %u %u %u %u - 0\r\n", m.n, m.x, m.y, m.adc);
         if (xSemaphoreTake(mtxConsole, pdMS_TO_TICKS(50)) == pdTRUE) {
-            /* K tag cls conf% name us [name=prob% ...]  (CNN 결과 그대로, 뒤 항목은 클래스별 확률) */
-            char b[200];
-            int n = snprintf(b, sizeof b, "K %d %d %u %s %u", tag, r.cls, r.conf_pct, scan_cnn_class_name(r.cls), us);
-            for (int k = 0; r.cls >= 0 && k < r.n_classes && n < (int)sizeof b - 24; k++)
-                n += snprintf(b + n, sizeof b - (size_t)n, " %s=%u", scan_cnn_class_name(k), r.prob_pct[k]);
-            snprintf(b + n, sizeof b - (size_t)n, "\r\n");
             con_write(b);
+            if (k) con_write(out);
             xSemaphoreGive(mtxConsole);
         }
-        if (g_hdmi_ok) {
-            hd_wr(HD_CLASS_RGB, scan_class_rgb(r.cls));
-            hd_wr(HD_CONF, r.cls < 0 ? 0u : (r.conf_pct * 255u) / 100u);
-        }
+        hdmi_height_cells();
     }
 }
 
@@ -805,14 +818,14 @@ static void task_logger(void *arg)
         }
         con_printf("S ok=%lu crc=%lu abort=%lu dup=%lu Bps=%lu fer_ppm=%lu ber_ppm=%lu cpu=%lu "
                    "swload_permil=%lu proc_us=%lu dec=%u rate=%u delay=%u thr=%lu amp=%lu lock=%lu "
-                   "viol=%lu sfd=%lu link=%d img=%lu img_ms=%lu\r\n",
+                   "viol=%lu sfd=%lu link=%d img=%lu img_ms=%lu meas_drop=%lu\r\n",
                    (unsigned long)cur.ok, (unsigned long)cur.crc_err, (unsigned long)cur.aborts,
                    (unsigned long)cur.dups, (unsigned long)(cur.bytes - prev.bytes), (unsigned long)fer_ppm,
                    (unsigned long)ber_ppm, (unsigned long)cpu, (unsigned long)sw_load,
                    (unsigned long)cur.proc_us_max, g_dec, lifi_rate_bps(g_rate), g_ack_delay_ms,
                    (unsigned long)((status >> 16) & 0xFFFu), (unsigned long)amp, (unsigned long)(status & 1u),
                    (unsigned long)rx_rd(RX_CNT_VIOL), (unsigned long)rx_rd(RX_CNT_SFD), link,
-                   (unsigned long)cur.images, (unsigned long)cur.last_img_ms);
+                   (unsigned long)cur.images, (unsigned long)cur.last_img_ms, (unsigned long)cur.meas_drop);
         st.proc_us_max = 0;
         prev = cur;
         /* LED: 0 하트비트, 1 링크, 2 수신 중, 3 최근 오류 */
@@ -917,7 +930,7 @@ static void help(void)
     con_printf("L commands: dec pl|ps|nn  w N  arq 0|1  delay MS  rate N|pot  thr auto|V\r\n");
     con_printf("L           k N  minamp N  invert 0|1  selftest [noise] [isi]  cap  wt i v  bias v  stat  clear  mon 0|1\r\n");
     con_printf("L           laser data|on|off|HZ  (Nucleo laser test: steady or blink 1..253 Hz)\r\n");
-    con_printf("L           hdmi on|off|bar  (HDMI 640x480: scan map / picture / class)\r\n");
+    con_printf("L           hdmi on|off|bar  (HDMI 640x480: height map / picture, box = height CNN status, bar = cells received)\r\n");
     con_printf("L           scan once|loop|stop  servo A B (deg 0..180, D5 D6)  (Uno scanner via Nucleo)\r\n");
     con_printf("L           linktest (UART Zybo-Nucleo + SPI Nucleo-Uno)\r\n");
     con_printf("L           range A0 A1 B0 B1  (scan range deg: D5 start end, D6 start end)\r\n");
@@ -1005,14 +1018,7 @@ static void do_command(char *line)
             m.type = LINK_SCAN_CMD;
             m.arg = (uint8_t)sa;
             xQueueSend(qAck, &m, 0);
-            if (sa >= 1 && xSemaphoreTake(mtxImage, pdMS_TO_TICKS(50)) == pdTRUE) { /* 새 스캔: 지도 비움 */
-                if (g_img_kind == LIFI_KIND_SCAN) {
-                    memset(g_img, 0xFF, sizeof g_img);
-                    g_dirty = ~0ULL;
-                }
-                g_scan_changed = 0;
-                xSemaphoreGive(mtxImage);
-            }
+            if (sa >= 1) g_meas_reset = 1; /* 새 스캔: 다음 기록에서 높이 지도 비움 */
             log_msg("scan %s -> Nucleo -> Uno", k);
         }
     } else if (!strcmp(cmd, "linktest")) {
@@ -1122,15 +1128,15 @@ static void task_init(void *arg)
     if (HDMI_OK && hd_rd(HD_ID) == HD_ID_VALUE) {
         g_hdmi_ok = 1;
         hd_wr(HD_CTRL, HD_CTRL_EN);
-        hd_wr(HD_CLASS_RGB, scan_class_rgb(-1));
+        hd_wr(HD_CLASS_RGB, 0x404040u);
         hd_wr(HD_CONF, 0);
         con_printf("L HDMI out ready (640x480 60 Hz), monitor %s\r\n",
                    (hd_rd(HD_STATUS) & HD_STATUS_HPD) ? "connected" : "not connected");
     } else {
         con_printf("L HDMI out: not in this bitstream\r\n");
     }
-    con_printf("L scan CNN: %s\r\n", scan_cnn_trained() ? "trained weights loaded (input = received ADC / 1023)"
-                                                          : "no weights yet (scan_cnn_weights.h) -> K lines report untrained");
+    con_printf("L height CNN: %s\r\n", height_cnn_trained() ? "trained weights loaded (5x5 ADC patch -> height per cell)"
+                                                              : "no weights yet (height_cnn_weights.h) -> P lines carry no height");
 
     /* UART Lite FIFO 초기화 + 인터럽트 */
     Xil_Out32(LIFI_UARTLITE_BASE + UL_CTRL, UL_CTRL_RST_TX | UL_CTRL_RST_RX | UL_CTRL_INTR_EN);
@@ -1163,7 +1169,7 @@ static void task_init(void *arg)
     xTaskCreate(task_display, "Display", 1536, NULL, 2, NULL);
     xTaskCreate(task_logger, "Logger", 2048, NULL, 1, &hLogger);
     xTaskCreate(task_monitor, "Monitor", 1024, NULL, 1, NULL);
-    xTaskCreate(task_scanai, "ScanAI", 2048, NULL, 2, &hScan);
+    xTaskCreate(task_height, "Height", 2048, NULL, 2, NULL);
     xTimerStart(tmrStats, 0);
     help();
     vTaskDelete(NULL);
@@ -1192,6 +1198,7 @@ int main(void)
     mtxUartLite = xSemaphoreCreateMutex();
     qAck = xQueueCreate(16, sizeof(link_msg_t));
     qImg = xQueueCreate(8, sizeof(img_piece_t));
+    qMeas = xQueueCreate(64, sizeof(meas_t));
     sbLink = xStreamBufferCreate(128, 1);
     sbCmd = xStreamBufferCreate(128, 1);
     mbLog = xMessageBufferCreate(1024);
